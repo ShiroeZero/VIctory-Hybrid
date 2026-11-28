@@ -18,3 +18,10 @@ jobs:
       - name: Upload bucket unit test
         if: ${{ hashFiles('Cargo.toml') != '' }}
         run: cargo test --locked -p victory-gpu --lib hybrid_upload_bucket_rounding
+
+      - name: Texture state regression tests
+        if: ${{ hashFiles('Cargo.toml') != '' }}
+        run: cargo test --locked -p victory-gpu --lib hybrid_texture_tests
+      - name: Prelude upload regression tests
+        if: ${{ hashFiles('Cargo.toml') != '' }}
+        run: cargo test --locked -p victory-gpu --lib prelude_upload_tests

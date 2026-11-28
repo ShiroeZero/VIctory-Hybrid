@@ -112,6 +112,27 @@ struct Last {
     hot_until: u64,
 }
 
+impl Last {
+    /// A partially mapped texture must be revisited even if the write
+    /// journal reports no writes. Preserve the existing 30-frame budget.
+    fn partial_due(&self, frame: u64) -> bool {
+        self.partial.is_some_and(|at| frame.saturating_sub(at) >= 30)
+    }
+
+    /// The digest describes the bytes actually detiled, never an ignored
+    /// sparse read or a failed detile. A failure must be retried.
+    fn record_detile(&mut self, hash: Option<Digest>, complete: bool) {
+        self.hash = if complete { hash } else { None };
+        if !complete {
+            self.asked = 0;
+        }
+    }
+
+    fn partial_changed(&self, hash: Digest, has_data: bool) -> bool {
+        has_data && self.hash != Some(hash)
+    }
+}
+
 /// Frames a guarded texture is hashed at every check from its first check,
 /// and after the hash found a change the guard did not see.
 const HOT_FRAMES: u64 = 64;
@@ -1450,16 +1471,22 @@ impl Staging {
             return 0;
         }
         if !alone && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, false)) {
-            if !exact && last.asked != 0 && written.iter().all(|&(_, w)| w <= last.asked) {
+            if !exact && last.asked != 0 && written.iter().all(|&(_, w)| w <= last.asked)
+                && !last.partial_due(crate::frame::current())
+            {
                 return 0;
             }
             last.asked = now;
             // Read through the copy, which stands unmapped pages: memory of
             // big pools is too slow to ask page by page.
-            with_read(size, |read| {
+            let complete = with_read(size, |read| {
                 crate::host::copy_mapped(read.as_mut_ptr(), self.memory, size, false);
-                self.detile(read);
+                self.detile(read)
             });
+            // This path uses the write journal rather than a digest. Do
+            // not advertise an older digest for these newly detiled bytes.
+            last.record_detile(None, complete);
+            last.partial = None;
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::TexWatched, size as u64);
             return size;
@@ -1494,7 +1521,7 @@ impl Staging {
                 last.hot_until = frame + HOT_FRAMES;
             }
             let hot = hot_textures() && frame < last.hot_until;
-            if !exact && unwritten && !turn && !hot {
+            if !exact && unwritten && !turn && !hot && !last.partial_due(frame) {
                 return 0;
             }
             blind = unwritten;
@@ -1546,7 +1573,7 @@ impl Staging {
             // unmapped pages is slow, and nothing tells us when pages
             // arrive): a mip that streams in shows up to 30 frames late.
             let frame = crate::frame::current();
-            if !exact && last.partial.is_some_and(|at| frame < at + 30) {
+            if !exact && last.partial.is_some() && !last.partial_due(frame) {
                 return 0;
             }
             last.partial = Some(frame);
@@ -1555,15 +1582,15 @@ impl Staging {
             let changed = with_read(size, |read| {
                 crate::host::copy_mapped(read.as_mut_ptr(), self.memory, size, false);
                 let hash = digest(read);
-                if last.hash == Some(hash) {
+                // A sparse all-zero read must not publish a digest for
+                // bytes we did not detile: note_held/unchanged would then
+                // certify stale pixels. Keep the last actual contents.
+                if !last.partial_changed(hash, !read.iter().all(|&b| b == 0)) {
                     return false;
                 }
-                last.hash = Some(hash);
-                if read.iter().all(|&b| b == 0) {
-                    return false;
-                }
-                self.detile(read);
-                true
+                let complete = self.detile(read);
+                last.record_detile(Some(hash), complete);
+                complete
             });
             #[cfg(feature = "diagnostics")]
             if changed {
@@ -1574,6 +1601,7 @@ impl Staging {
             }
             return size;
         }
+        last.partial = None;
         // (A texture with pages in views the runtime keeps in its books
         // alone, `VICTORY_SOFT_VIEWS`, has no memory to read in place: its
         // bytes come from the pages, through the copy. `_mapped` is held: no
@@ -1586,11 +1614,13 @@ impl Staging {
                 if last.hash == Some(hash) {
                     return size;
                 }
-                last.hash = Some(hash);
-                found_blind(last);
-                self.detile(tiled);
-                #[cfg(feature = "diagnostics")]
-                crate::copystat::add(crate::copystat::C::TexChanged, size as u64);
+                let complete = self.detile(tiled);
+                last.record_detile(Some(hash), complete);
+                if complete {
+                    found_blind(last);
+                    #[cfg(feature = "diagnostics")]
+                    crate::copystat::add(crate::copystat::C::TexChanged, size as u64);
+                }
                 size
             });
         }
@@ -1603,11 +1633,13 @@ impl Staging {
         if last.hash == Some(hash) {
             return size;
         }
-        last.hash = Some(hash);
-        found_blind(last);
-        self.detile(tiled);
-        #[cfg(feature = "diagnostics")]
-        crate::copystat::add(crate::copystat::C::TexChanged, size as u64);
+        let complete = self.detile(tiled);
+        last.record_detile(Some(hash), complete);
+        if complete {
+            found_blind(last);
+            #[cfg(feature = "diagnostics")]
+            crate::copystat::add(crate::copystat::C::TexChanged, size as u64);
+        }
         size
     }
 
@@ -1626,9 +1658,10 @@ impl Staging {
             }
             let hash = digest(read);
             if last.hash != Some(hash) {
-                last.hash = Some(hash);
-                self.detile(read);
+                let complete = self.detile(read);
+                last.record_detile(Some(hash), complete);
             }
+            last.partial = None;
             true
         });
         if read {
@@ -1659,10 +1692,10 @@ impl Staging {
             }
             let hash = digest(read);
             if last.hash != Some(hash) {
-                last.hash = Some(hash);
-                self.detile(read);
-                changed = true;
+                changed = self.detile(read);
+                last.record_detile(Some(hash), changed);
             }
+            last.partial = None;
             true
         });
         EXACT_UNLOCKED[usize::from(!read)].fetch_add(1, Relaxed);
@@ -1692,12 +1725,13 @@ impl Staging {
                 crate::watch::change_over();
             }
             if got != 0 {
-                last.hash = Some(digest(read));
-                self.detile(read);
+                let hash = digest(read);
+                let complete = self.detile(read);
+                last.record_detile(Some(hash), complete);
             }
             got
         });
-        last.partial = Some(crate::frame::current());
+        last.partial = (got < size as u64).then(crate::frame::current);
         UNLOCKED[2].fetch_add(1, Relaxed);
         if got < there.max(self.expected.load(Relaxed)) {
             UNLOCKED[3].fetch_add(1, Relaxed);
@@ -1710,8 +1744,9 @@ impl Staging {
     }
 
     /// Detiles `tiled` (the texture's memory) into the staging buffer.
-    fn detile(&self, tiled: &[u8]) {
+    fn detile(&self, tiled: &[u8]) -> bool {
         self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut complete = true;
         // Levels on demand: which levels are the title's is judged here,
         // once, for what the staging buffer holds from now on. The step
         // that gives levels their memory goes by this answer.
@@ -1756,10 +1791,14 @@ impl Staging {
                 self.layout
                     .detile(tiled, mip, slice, linear, pitch, pitch * rows as usize)
             {
-                tracing::warn!(?e, mip, slice, "texture not detiled");
-                return;
+                // The destination may have been partly written. Do not
+                // upload that mixture, or leave later subresources stale.
+                linear.fill(0);
+                complete = false;
+                tracing::warn!(?e, mip, slice, "texture not detiled; subresource cleared, retry pending");
             }
         }
+        complete
     }
 }
 
@@ -2417,6 +2456,51 @@ mod prelude_upload_tests {
             }
             assert_eq!(shown[slot], picture, "slot {slot} shows picture {} instead of {picture}", shown[slot]);
         }
+    }
+}
+
+
+#[cfg(test)]
+mod hybrid_texture_tests {
+    use super::{digest, Last};
+
+    #[test]
+    fn sparse_zero_read_does_not_certify_stale_pixels() {
+        let held = digest(&[1, 2, 3, 4]);
+        let empty = digest(&[0; 4]);
+        let mut last = Last::default();
+        last.record_detile(Some(held), true);
+        assert!(!last.partial_changed(empty, false));
+        assert_eq!(last.hash, Some(held));
+        assert!(last.partial_changed(empty, true));
+        last.record_detile(Some(empty), true);
+        assert_eq!(last.hash, Some(empty));
+    }
+
+    #[test]
+    fn failed_detile_cannot_mark_new_bytes_as_held() {
+        let old = digest(&[1; 4]);
+        let new = digest(&[2; 4]);
+        let mut last = Last::default();
+        last.asked = 42;
+        last.record_detile(Some(old), true);
+        last.record_detile(Some(new), false);
+        assert!(last.hash.is_none());
+        assert_eq!(last.asked, 0);
+        assert!(last.partial_changed(new, true));
+    }
+
+    #[test]
+    fn partial_retry_remains_bounded_and_independent_of_writes() {
+        let mut last = Last::default();
+        assert!(!last.partial_due(100));
+        last.partial = Some(100);
+        assert!(!last.partial_due(99));
+        assert!(!last.partial_due(129));
+        assert!(last.partial_due(130));
+        assert!(last.partial_due(200));
+        last.partial = None;
+        assert!(!last.partial_due(200));
     }
 }
 
