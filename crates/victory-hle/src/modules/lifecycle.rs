@@ -118,8 +118,9 @@ fn fullscreen(hwnd: HWND) {
         let ex = wm::GetWindowLongW(hwnd, wm::GWL_EXSTYLE) as u32;
         wm::SetWindowLongW(hwnd, wm::GWL_STYLE, ((style & !wm::WS_OVERLAPPEDWINDOW) | wm::WS_POPUP) as i32);
         wm::SetWindowLongW(hwnd, wm::GWL_EXSTYLE, (ex & !(wm::WS_EX_CLIENTEDGE | wm::WS_EX_WINDOWEDGE | wm::WS_EX_DLGMODALFRAME | wm::WS_EX_STATICEDGE)) as i32);
-        wm::SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, width, height,
+        let resized = wm::SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, width, height,
             wm::SWP_FRAMECHANGED | wm::SWP_NOZORDER | wm::SWP_NOACTIVATE);
+        tracing::info!(width, height, resized, "fullscreen requested on the window owner thread");
     }
 }
 

@@ -14,3 +14,6 @@ Validation: cargo check and targeted unit test before import; gameplay A/B still
 
 ## Presentation controls
 Hybrid starts in borderless fullscreen on the presenting window's monitor by default. Render resolution is unchanged. F1 → FULLSCREEN (NO BORDER) = OFF plus restart restores windowed mode. F3 toggles the small FPS overlay (hides the detailed panel too); F4 toggles detailed stats. Hotkeys work while the game has focus and F1 is closed. F1 saves preferences; hotkeys alone apply to the current run. Runtime Windows/GPU testing is still required.
+
+## Startup regression triage
+After successful in-place migration, two launches on RTX 4060 Laptop stopped before a first present and faulted at the same title offset after ~30 seconds. Cache library loaded successfully. Remove the added synchronous presenter-thread window resize; restore the previously working host.rs exactly. Default fullscreen temporarily OFF; use existing lifecycle owner-thread fullscreen via F1 only after a successful windowed launch. Keep F3/F4 and compact experiment unchanged. No cache deletion or watchdog bypass. Actual cause and runtime fix remain unconfirmed.
