@@ -5764,6 +5764,22 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
             note(shadow);
             return Some(shadow.clone());
         }
+    } else if {
+        // Adapted from Project-507 (507kaz, aaabb05), GPL terms.
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("VICTORY_HYBRID_SHARED_LOOKUPS").is_some_and(|v| v == "1"))
+    } {
+        let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
+        let there = map.range((cell, 0)..=(address, u64::MAX)).map(|(key, _)| *key);
+        let key = if unsized_ask && tails() {
+            longest_tail(there, address, end).unwrap_or_else(|| tail_of(address, end))
+        } else {
+            holder(there, address, end).unwrap_or(named)
+        };
+        if let Some(shadow) = map.get(&key) {
+            note(shadow);
+            return Some(shadow.clone());
+        }
     }
     let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
     let (start, len) = if unsized_ask && tails() {

@@ -530,6 +530,41 @@ fn bury(finished: u64) {
     drop(done);
 }
 
+/// Opt-in cleanup worker, adapted from Project-507 (507kaz, aaabb05).
+/// Uses unchanged upstream retirement lag; may retain resources longer.
+fn hybrid_bury_soon(finished: u64) {
+    static ASIDE: OnceLock<bool> = OnceLock::new();
+    if !*ASIDE.get_or_init(|| std::env::var_os("VICTORY_HYBRID_BURY_ASIDE").is_some_and(|v| v == "1")) {
+        bury(finished);
+        return;
+    }
+    static TO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static THREAD: OnceLock<Option<std::thread::Thread>> = OnceLock::new();
+    TO.fetch_max(finished, Ordering::AcqRel);
+    let thread = THREAD.get_or_init(|| {
+        std::thread::Builder::new()
+            .name("victory-hybrid-bury".into())
+            .spawn(|| {
+                let mut done = 0u64;
+                loop {
+                    let to = TO.load(Ordering::Acquire);
+                    if to > done {
+                        bury(to);
+                        done = to;
+                    } else {
+                        std::thread::park_timeout(std::time::Duration::from_millis(50));
+                    }
+                }
+            })
+            .ok()
+            .map(|h| h.thread().clone())
+    });
+    match thread {
+        Some(t) => t.unpark(),
+        None => bury(finished),
+    }
+}
+
 /// Objects [`retire`] dropped at once (no submission was running) and
 /// kept until a running submission finished, since the start.
 static RETIREMENTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
@@ -5468,7 +5503,7 @@ impl Host {
         }
         if last > 0 {
             FINISHED.store(last, Ordering::Release);
-            bury(last);
+            hybrid_bury_soon(last);
         }
         stage.next("landing: the rest");
         self.log_messages();
@@ -5941,7 +5976,7 @@ impl Host {
             }
             if last > 0 {
                 FINISHED.store(last, Ordering::Release);
-                bury(last);
+                hybrid_bury_soon(last);
             }
             line().landed.extend(landed);
         }
@@ -6379,7 +6414,7 @@ impl Host {
         }
         let _ = &firsts;
         FINISHED.store(this_submission, Ordering::Release);
-        bury(this_submission);
+        hybrid_bury_soon(this_submission);
         let gpu = prepared.elapsed();
         SUBMISSION_US[0].fetch_add((prepared - started).as_micros() as u64, Ordering::Relaxed);
         SUBMISSION_US[1].fetch_add(gpu.as_micros() as u64, Ordering::Relaxed);
