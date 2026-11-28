@@ -4599,8 +4599,9 @@ impl State {
                         all_ready &= ready;
                         if ready && let Some(title) = title_first && crate::descriptor::host::is_texture_view(&view) {
                             let index = title + u.table_offset_dwords / 8;
+                            let queued = host.texture_slot_queued(index);
                             host.texture_slot_tabled(index, true);
-                            if host.texture_slot_queued(index) { host.mirror_after(list, index, handle); }
+                            if queued { host.mirror_after(list, index, handle); }
                         }
                     }
                 }
@@ -4616,8 +4617,9 @@ impl State {
                         all_ready &= ready;
                         if ready && let Some(title) = title_first && crate::descriptor::host::is_texture_view(&view) {
                             let index = title + k;
+                            let queued = host.texture_slot_queued(index);
                             host.texture_slot_tabled(index, true);
-                            if host.texture_slot_queued(index) { host.mirror_after(list, index, handle); }
+                            if queued { host.mirror_after(list, index, handle); }
                         }
                     }
                 }
