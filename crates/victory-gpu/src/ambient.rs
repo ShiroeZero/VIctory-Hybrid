@@ -231,6 +231,8 @@ static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 // The point seen at a texel, in metres from the eye (x right, y up, z away).
 float3 seen(int2 p, float2 size) {
     float d = depth.Load(int3(clamp(p, int2(0, 0), int2(size) - 1), 0));
+    // Invalid depth must not poison a whole grid of lighting estimates.
+    d = (isnan(d) || isinf(d)) ? 0.0 : saturate(d);
     float z = min(near / max(d, 1e-7), 1000.0);
     float2 ndc = (float2(p) + 0.5) / size * 2.0 - 1.0;
     return float3(ndc.x * tan_y * size.x / size.y * z, -ndc.y * tan_y * z, z);
@@ -327,8 +329,14 @@ void clear_air(uint3 at : SV_DispatchThreadID) {
     float far = float(at.z) / float(d);
     float cap = air * lerp(dot(cells[CELLS].rgb, LUMA), dot(seen_there, LUMA), far);
     float3 c = scattered[at];
+    if (any(isnan(c)) || any(isinf(c))) {
+        scattered[at] = 0.0;
+        return;
+    }
+    c = max(c, 0.0);
+    cap = (isnan(cap) || isinf(cap)) ? 0.0 : max(cap, 0.0);
     float has = dot(c, LUMA);
-    if (has > cap) scattered[at] = c * (cap / has);
+    scattered[at] = c * min(1.0, cap / max(has, 1e-6));
 }
 #endif
 
@@ -460,6 +468,7 @@ void raise(uint3 at : SV_DispatchThreadID) {
     found = all + 1.2 * float3(dot(sr.xyz, n), dot(sg.xyz, n), dot(sb.xyz, n)) / sum;
     found = clamp(found, 0.2 * all, 2.5 * all);
     found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
+    found = any(isnan(found)) || any(isinf(found)) ? 0.0 : max(found, 0.0);
     float3 was = unpack(light[p]);
     // Magenta/violet garbage the probes' memory held (green far under red and
     // blue): dropped, as VIctory-Belobug-AMD does (ambient.rs, "Filter magenta
@@ -848,6 +857,19 @@ mod tests {
         }
         // Where the title's light is above the estimate nothing changes.
         assert_eq!(settle(0.8, 0.6, &[1.0, 1.0], true), vec![1.0, 1.0]);
+    }
+
+    /// Compile every helper shader even on CI runners without a D3D12 GPU.
+    #[test]
+    fn hybrid_ambient_shaders_compile() {
+        for (part, entry) in [
+            ("KEEP", s!("keep")), ("KEEP", s!("mean")), ("PLACE", s!("place")),
+            ("GATHER", s!("gather")), ("RAISE", s!("raise")), ("AIR", s!("clear_air")),
+            ("REFLECT", s!("reflect_light")),
+        ] {
+            let code = crate::host::compile(&format!("#define {part}\n{SOURCE}"), entry, s!("cs_5_1")).expect(part);
+            assert!(!code.is_empty(), "{part}");
+        }
     }
 
     /// The passes compile with the system's compiler and the host takes them.

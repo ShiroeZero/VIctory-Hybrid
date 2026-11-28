@@ -559,14 +559,17 @@ pub(crate) fn let_go() -> [u64; 2] {
 pub(crate) fn let_go_idle() {
     use std::sync::atomic::Ordering::Relaxed;
     const IDLE_FRAMES: u64 = 4;
-    let mut map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(map) = map.as_mut() else {
+    let idle_ms = crate::host::ram_idle_ms(crate::residency::headroom());
+    let mut guard = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(map) = guard.as_mut() else {
         return;
     };
     if map.is_empty() {
         return;
     }
-    let idle_ms = crate::host::ram_idle_ms(crate::residency::headroom());
+    // Hold removed entries until after the table lock is released. Dropping
+    // a staging piece may return it to the pool or release a D3D resource.
+    let mut released = Vec::new();
     // A list that recorded an upload or a check holds the staging until it
     // is reset: one only the table holds is named by no list, recorded or
     // running.
@@ -579,9 +582,12 @@ pub(crate) fn let_go_idle() {
             LET_GO[1].fetch_add(s.bytes, Relaxed);
             went += 1;
             bytes += s.bytes;
+            released.push(s.clone());
         }
         keep
     });
+    drop(guard);
+    drop(released);
     if went > 0 {
         crate::host::trail(|| format!("sweep: {went} staging buffers of textures let go ({} KiB), held by no list", bytes >> 10));
     }
@@ -1467,7 +1473,7 @@ impl Staging {
         let last = &mut *last;
         let exact = self.exact.swap(false, std::sync::atomic::Ordering::Relaxed);
         let alone = self.once.load(std::sync::atomic::Ordering::Relaxed);
-        if alone && !exact && last.hash.is_some() {
+        if alone && !exact && last.hash.is_some() && !last.partial_due(crate::frame::current()) {
             return 0;
         }
         if !alone && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, false)) {

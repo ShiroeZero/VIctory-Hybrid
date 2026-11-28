@@ -108,6 +108,21 @@ pub(crate) fn refresh() {
     let Some(status) = memory_status() else { return };
     let (physical, commit) = (status.ullAvailPhys, status.ullAvailPageFile);
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
+    // Sample throughout long sessions, not only when pressure changes.
+    // The previous logs could not distinguish growing memory from a more
+    // expensive scene. One record per 10 s, no GPU wait or allocation.
+    static NEXT_REPORT: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::coarse_ms();
+    let next = NEXT_REPORT.load(Ordering::Relaxed);
+    if now >= next && NEXT_REPORT.compare_exchange(next, now.saturating_add(10_000), Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        tracing::info!(
+            physical_free_mib = physical >> 20,
+            available_commit_mib = commit >> 20,
+            texture_staging_mib = crate::texture::live_staging_bytes() >> 20,
+            buffer_mirror_span_mib = crate::shadow::live_span_bytes() >> 20,
+            "hybrid memory sample"
+        );
+    }
     let was = pressured();
     let pressure = next_pressure(was, physical, commit);
     if pressure != was {

@@ -1344,8 +1344,42 @@ impl Due {
         // By the number of the write, counted over the run.
         again.sort_unstable_by_key(|e| std::cmp::Reverse(e.2));
         fresh.sort_unstable_by_key(|e| std::cmp::Reverse(e.2));
-        let mut order: Vec<(u32, u64)> = again.iter().map(|&(_, index, write, _)| (index, write)).collect();
-        let mut known: Vec<Option<Checked>> = again.iter().map(|a| a.3).collect();
+        // Under a saturated queue, reserve some turns for new textures.
+        // Previously thousands of retries could occupy every returned slot,
+        // even if none had new bytes to upload. Keep retry-first ordering
+        // when the queue fits, and preserve the checked metadata.
+        let saturated = again.len().saturating_add(fresh.len()) > max;
+        let mut order = Vec::with_capacity(max.min(again.len().saturating_add(fresh.len())));
+        let mut known = Vec::with_capacity(order.capacity());
+        if saturated && !fresh.is_empty() {
+            // The loop services two retries then one fresh slot, with
+            // fresh slots alternating newest and oldest as before.
+            let mut retry = 0;
+            let (mut new, mut old) = (0, fresh.len());
+            while order.len() < max && (retry < again.len() || new < old) {
+                for _ in 0..2 {
+                    if order.len() == max || retry == again.len() { break; }
+                    let (_, index, write, checked) = again[retry];
+                    order.push((index, write));
+                    known.push(checked);
+                    retry += 1;
+                }
+                if order.len() < max && new < old {
+                    let i = if (new + fresh.len() - old).is_multiple_of(2) {
+                        let i = new; new += 1; i
+                    } else {
+                        old -= 1; old
+                    };
+                    order.push((fresh[i].1, fresh[i].2));
+                    known.push(None);
+                }
+            }
+            return (order, known);
+        }
+        for &(_, index, write, checked) in again.iter().take(max) {
+            order.push((index, write));
+            known.push(checked);
+        }
         let (mut new, mut old) = (0, fresh.len());
         while new < old && order.len() < max {
             order.push((fresh[new].1, fresh[new].2));
@@ -1358,6 +1392,30 @@ impl Due {
         order.truncate(max);
         known.resize(order.len(), None);
         (order, known)
+    }
+}
+
+#[cfg(test)]
+mod hybrid_queue_tests {
+    use super::Due;
+    #[test]
+    fn saturated_retry_queue_admits_new_and_old_slots() {
+        let due = Due {
+            again: (0..20u32).map(|i| (0, i, u64::from(i), Some((1, 2, 3, 4, 5)))).collect(),
+            fresh: (100..110u32).map(|i| (0, i, u64::from(i))).collect(),
+        };
+        let (order, known) = due.ordered(6);
+        assert_eq!(order.iter().map(|v| v.0).collect::<Vec<_>>(), [19, 18, 109, 17, 16, 100]);
+        assert_eq!(order.len(), known.len());
+        for (entry, meta) in order.iter().zip(known) {
+            assert_eq!(meta.is_some(), entry.0 < 100);
+        }
+    }
+    #[test]
+    fn zero_limit_is_empty() {
+        let due = Due { again: vec![(0, 1, 2, None)], fresh: vec![(0, 3, 4)] };
+        let (order, known) = due.ordered(0);
+        assert!(order.is_empty() && known.is_empty());
     }
 }
 

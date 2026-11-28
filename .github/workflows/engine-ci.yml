@@ -25,3 +25,12 @@ jobs:
       - name: Prelude upload regression tests
         if: ${{ hashFiles('Cargo.toml') != '' }}
         run: cargo test --locked -p victory-gpu --lib prelude_upload_tests
+
+      - name: Descriptor queue fairness tests
+        run: cargo test --locked -p victory-gpu --lib hybrid_queue_tests
+      - name: Ambient helper shader compilation
+        run: cargo test --locked -p victory-gpu --lib hybrid_ambient_shaders_compile
+      - name: Ambient feedback regression
+        run: cargo test --locked -p victory-gpu --lib once_is_one_bounce_of_the_titles_light
+      - name: Memory pressure regression
+        run: cargo test --locked -p victory-gpu --lib residency::tests

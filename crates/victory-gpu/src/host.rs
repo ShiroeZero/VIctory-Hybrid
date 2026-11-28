@@ -456,7 +456,17 @@ fn sweep() {
     if crate::residency::pressured() {
         trim_spare_chunks();
     }
-    crate::pool::room(host().and_then(|h| h.video_memory()));
+    let gpu = host().and_then(|h| h.video_memory());
+    static NEXT_REPORT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let next = NEXT_REPORT.load(Ordering::Relaxed);
+    if now >= next && NEXT_REPORT.compare_exchange(next, now.saturating_add(10_000), Ordering::Relaxed, Ordering::Relaxed).is_ok()
+        && let Some([budget, used, shared_budget, shared_used]) = gpu
+    {
+        tracing::info!(local_budget_mib = budget >> 20, local_used_mib = used >> 20,
+            shared_budget_mib = shared_budget >> 20, shared_used_mib = shared_used >> 20,
+            "hybrid video memory sample");
+    }
+    crate::pool::room(gpu);
     crate::pipeline::trim_library();
     crate::shadow::let_go_idle();
     crate::texture::let_go_idle();
