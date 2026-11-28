@@ -8896,13 +8896,13 @@ impl Batch {
         if self.ahead.get(&key).is_some_and(|&(from, to)| from <= address && end <= to) {
             return;
         }
-        match self.index.get(&key) {
-            Some(&at) => {
-                let r = &mut self.refreshes[at];
+        match self.index.entry(key) {
+            std::collections::hash_map::Entry::Occupied(at) => {
+                let r = &mut self.refreshes[*at.get()];
                 (r.1, r.2) = (r.1.min(address), r.2.max(end));
             }
-            None => {
-                self.index.insert(key, self.refreshes.len());
+            std::collections::hash_map::Entry::Vacant(place) => {
+                place.insert(self.refreshes.len());
                 self.refreshes.push((shadow.clone(), address, end));
             }
         }
@@ -9037,7 +9037,8 @@ impl Batch {
         }
         // The time counted is the time it took, not the threads' sum.
         let took = started.elapsed().as_micros() as u64;
-        let summed = [0, 2].map(|i| PREPARING[i].load(Ordering::Relaxed)).iter().zip(before).map(|(now, was)| now.saturating_sub(was)).collect::<Vec<_>>();
+        let summed = [0, 2].map(|i| PREPARING[i].load(Ordering::Relaxed));
+        let summed = [summed[0].saturating_sub(before[0]), summed[1].saturating_sub(before[1])];
         PREPARING[2].fetch_sub(summed[1], Ordering::Relaxed);
         PREPARING[0].fetch_sub(summed[0], Ordering::Relaxed);
         PREPARING[0].fetch_add(took, Ordering::Relaxed);
