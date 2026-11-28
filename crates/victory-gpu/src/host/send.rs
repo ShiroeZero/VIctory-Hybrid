@@ -180,12 +180,16 @@ fn memory(host: &Host, size: u64) -> Option<Memory> {
     }
     // By doubles, so that the next of about this size finds it: what
     // submissions send differs from frame to frame.
-    let requested = size;
-    let compact = hybrid_compact_upload();
-    let size = hybrid_upload_bucket(requested, compact)?;
-    if compact && requested > 64 << 20 {
-        tracing::info!(requested, size, "hybrid compact upload allocation");
-    }
+    // Baseline uses the original bucket expression; only Compact changes it.
+    let size = if hybrid_compact_upload() {
+        let rounded = hybrid_upload_bucket(size, true)?;
+        if size > 64 << 20 {
+            tracing::info!(requested = size, size = rounded, "hybrid compact upload allocation");
+        }
+        rounded
+    } else {
+        size.max(8 << 20).next_power_of_two()
+    };
     let mapped = if on_card() { host.mapped_card_buffer(size, false) } else { None };
     let (buffer, data) = match mapped {
         Some(made) => made,
