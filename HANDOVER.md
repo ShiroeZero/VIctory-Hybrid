@@ -1,5 +1,9 @@
 # CURRENT HANDOVER — 29 November 2026 (WIB)
 
+## Recovery package follow-up — 29 Nov 2026 WIB
+- User asks to continue integrated fixes rather than request repeated manual tests. [PR #2](https://github.com/ShiroeZero/VIctory-Hybrid/pull/2), head 5a2da3abd4fdef5de0e28ef99fdc30c58a301f0d, candidate branch hybrid-renderer-recovery-20261129. See candidate handover for changes to descriptor retry/constant table validity, Streamline DLSS present proxy and submission dispatch. CI pending; keep previous main functional merge 3d03adf until green. No new log or hardware proof; do not claim all rendering or FPS issues fixed. No cache, save, preload, settings or install changes. Explicit Streamline opt-out VICTORY_STREAMLINE_PRESENT=0. High-slot mapping, Wave64 translation and lighting remain open.
+
+
 ## Runtime feedback — 29 November 2026, 01:19–01:21 WIB
 - User supplied four screenshots after the integrated package release: exterior 10.5 FPS, interior 13.1 FPS, aquarium 15.5 FPS, under house 11.0 FPS (four-sample mean 12.525, not a controlled benchmark). Previous reported range 11.4–15.5 FPS. User reports much unchanged; no demonstrated significant FPS improvement. Dark surfaces, excessive floor highlights/reflection and aquarium mosaic persist. Screenshots cannot establish stutter statistics, root cause or active executable identity.
 - Merge CI [46174948421](https://github.com/ShiroeZero/VIctory-Hybrid/actions/runs/46174948421) completed successfully. Upstream HEAD 9300875 unchanged, no engine update to merge. Do not equate CI with GPU correctness.
