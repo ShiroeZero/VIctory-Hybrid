@@ -4468,10 +4468,10 @@ impl State {
             return;
         };
         if let Some(view) = host.mirror(index, handle, true) {
-            readable(list, u.kind, &view);
-            // Up to date by this draw: not the texture pass's to make.
+            let ready = table_readable(list, u.kind, &view);
+            // A deferred staging upload must keep its independent queue retry.
             if crate::descriptor::host::is_texture_view(&view) {
-                host.texture_slot_tabled(index, true);
+                if ready { host.texture_slot_tabled(index, true); }
             } else {
                 host.slot_tabled(index);
             }
@@ -4558,6 +4558,7 @@ impl State {
                 || last.and_then(|handle| heap.index(handle)).is_none()
             {
                 once!(slot, n, "fresh descriptor table exceeds the available span");
+                made.push((slot, u32::MAX));
                 continue;
             }
             // The table and what its entries hold (record words).
@@ -4570,6 +4571,7 @@ impl State {
                 }
                 (table, n, h.0)
             };
+            let title_first = heap.index(table).filter(|first| first.checked_add(n).is_some_and(|end| end <= host.count()));
             // Who reads of it, and as what, as far as [`readable`] goes by it.
             let reader = (std::ptr::from_ref(plan) as usize, plan.direct.len(), STORES.get(), TESTED_DEPTH.get().0);
             if let Some(known) = self.fresh_tables.get_mut(&key) {
@@ -4589,10 +4591,17 @@ impl State {
                 }
                 let depth_before = TESTED_DEPTH.get();
                 TESTED_DEPTH.set((depth_before.0, false));
+                let mut all_ready = true;
                 for u in entries.iter().filter(|u| u.kind != ResourceType::Cbv) {
                     let handle = table + u64::from(u.table_offset_dwords) * 4;
                     if let Some(view) = crate::descriptor::view(handle) {
-                        readable(list, u.kind, &view);
+                        let ready = table_readable(list, u.kind, &view);
+                        all_ready &= ready;
+                        if ready && let Some(title) = title_first && crate::descriptor::host::is_texture_view(&view) {
+                            let index = title + u.table_offset_dwords / 8;
+                            host.texture_slot_tabled(index, true);
+                            if host.texture_slot_queued(index) { host.mirror_after(list, index, handle); }
+                        }
                     }
                 }
                 for k in selected {
@@ -4603,12 +4612,21 @@ impl State {
                     if let Some(view) = crate::descriptor::view(handle)
                         && let Some(kind) = view_kind(&view)
                     {
-                        readable(list, kind, &view);
+                        let ready = table_readable(list, kind, &view);
+                        all_ready &= ready;
+                        if ready && let Some(title) = title_first && crate::descriptor::host::is_texture_view(&view) {
+                            let index = title + k;
+                            host.texture_slot_tabled(index, true);
+                            if host.texture_slot_queued(index) { host.mirror_after(list, index, handle); }
+                        }
                     }
                 }
                 let depth = TESTED_DEPTH.get().1;
                 TESTED_DEPTH.set((depth_before.0, depth_before.1 || depth));
-                if once && let Some(known) = self.fresh_tables.get_mut(&key) {
+                if !all_ready {
+                    if let Some(known) = self.fresh_tables.get_mut(&key) { known.ready.clear(); }
+                }
+                if once && all_ready && let Some(known) = self.fresh_tables.get_mut(&key) {
                     // (The epoch as it is now: what this changed itself it
                     // need not do again.)
                     let epoch = list.epoch();
@@ -4637,7 +4655,7 @@ impl State {
                 .push((std::ptr::from_ref(heap) as usize, host.id(), first, n));
             // The title's own slots of this table: what the draw reads of
             // them it brings up to date here, in the dynamic slots.
-            let title_first = heap.index(table).filter(|first| first + n <= host.count());
+            let mut complete = true;
             // They are such a table's, whatever they hold. (Of a big one,
             // which may lie over slots shaders pick by index, only the ones
             // the shader names.)
@@ -4667,21 +4685,22 @@ impl State {
                         .map(|u| u.kind)
                         .or_else(|| selected.binary_search(&k).ok().and(listed.kind));
                     let was = (listed.ready, listed.tabled);
+                    let mut ready = false;
                     if let Some(kind) = kind {
                         let tested = TESTED_DEPTH.get();
-                        if kind == ResourceType::Srv && listed.ready.0 == list.epoch() && listed.ready.1 == tested.0 {
+                        if kind == ResourceType::Srv && listed.ready.0 != 0 && listed.ready.0 == list.epoch() && listed.ready.1 == tested.0 {
+                            ready = true;
                             if listed.ready.2 {
                                 TESTED_DEPTH.set((tested.0, true));
                             }
                         } else if let Some(view) = crate::descriptor::host::listed_view(recording, words) {
-                            let _ = crate::residency::take_staging_deferred();
                             TESTED_DEPTH.set((tested.0, false));
-                            readable(list, kind, &view);
+                            ready = table_readable(list, kind, &view);
                             let depth = TESTED_DEPTH.get().1;
                             TESTED_DEPTH.set((tested.0, tested.1 || depth));
-                            if kind == ResourceType::Srv && !crate::residency::take_staging_deferred() {
+                            if kind == ResourceType::Srv && ready {
                                 listed.ready = (list.epoch(), tested.0, depth);
-                            }
+                            } else if !ready { listed.ready = (0, 0, false); }
                         }
                     }
                     // (Told once per record and recording; with
@@ -4689,14 +4708,15 @@ impl State {
                     // holds again since: written after its first read.)
                     if let Some(title) = title_first
                         && listed.texture
-                        && (listed.tabled != Some((title + k, kind.is_some()))
+                        && (kind.is_none() || ready)
+                        && (listed.tabled != Some((title + k, ready))
                             || (crate::descriptor::host::tabled_reread()
-                                && kind.is_some()
+                                && ready
                                 && host.texture_slot_queued(title + k)))
                     {
-                        listed.tabled = Some((title + k, kind.is_some()));
-                        host.texture_slot_tabled(title + k, kind.is_some());
-                        if kind.is_some() {
+                        listed.tabled = Some((title + k, ready));
+                        host.texture_slot_tabled(title + k, ready);
+                        if ready {
                             host.mirror_after(list, title + k, table + u64::from(k) * 32);
                         }
                     }
@@ -4710,6 +4730,7 @@ impl State {
                     Some(View::Constant(address, size)) => {
                         let Some((buffer, gpu, to)) = list.scratch_held(u64::from(size)) else {
                             host.make_null(index);
+                            complete = false;
                             continue;
                         };
                         let slot = (std::ptr::from_ref(heap) as usize, index);
@@ -4721,9 +4742,7 @@ impl State {
                         let kind = used.map(|u| u.kind).or_else(|| {
                             selected.binary_search(&k).ok().and_then(|_| view_kind(&view))
                         });
-                        if let Some(kind) = kind {
-                            readable(list, kind, &view);
-                        }
+                        let ready = kind.is_some_and(|kind| table_readable(list, kind, &view));
                         // The title's slot is a table's: out of the queue
                         // of textures picked by index if the draw read it
                         // (its texture is up to date now), and made in
@@ -4731,9 +4750,10 @@ impl State {
                         // for a shader that picks it by index all the same.
                         if let Some(title) = title_first
                             && crate::descriptor::host::is_texture_view(&view)
+                            && (kind.is_none() || ready)
                         {
-                            host.texture_slot_tabled(title + k, kind.is_some());
-                            if kind.is_some() {
+                            host.texture_slot_tabled(title + k, ready);
+                            if ready {
                                 host.mirror_after(list, title + k, table + u64::from(k) * 32);
                             }
                         }
@@ -4746,7 +4766,17 @@ impl State {
                     }
                 }
             }
-            made.push((slot, first * 32));
+            if complete {
+                made.push((slot, first * 32));
+            } else {
+                // Never reuse a snapshot containing a failed constant allocation.
+                // Its slots remain owned until the normal list retirement path.
+                self.fresh_tables.remove(&key);
+                made.push((slot, u32::MAX));
+                static FAILED: AtomicU64 = AtomicU64::new(0);
+                let count = FAILED.fetch_add(1, Ordering::Relaxed) + 1;
+                if count.is_power_of_two() { tracing::warn!(count, n, "incomplete constant table: draw refused, retry next use"); }
+            }
         }
         made
     }
@@ -5639,6 +5669,26 @@ impl RecordHash {
         let first = fold(self.0 ^ words ^ 0x2d35_8dcc_aa6c_78a5, 0x8bb8_4b93_962e_acc9 ^ u64::from(c));
         self.0 = fold(first ^ 0x4b33_a62e_d433_d4a3, 0x4d5a_2da5_1de1_aa47 ^ self.0.rotate_left(23)) ^ first;
     }
+}
+
+// Only promote a texture slot or memoize readiness if this particular
+// read did not defer staging. Do not consume a previous read's flag.
+fn table_readable(list: &HostList, kind: ResourceType, view: &View) -> bool {
+    let _ = crate::residency::take_staging_deferred();
+    readable(list, kind, view);
+    let deferred = crate::residency::take_staging_deferred();
+    hybrid_table_ready(deferred, crate::residency::upload_refused())
+}
+
+fn hybrid_table_ready(deferred: bool, refused: bool) -> bool { !deferred && !refused }
+
+#[cfg(test)]
+#[test]
+fn hybrid_table_readiness_retries_after_pressure() {
+    assert!(hybrid_table_ready(false, false));
+    assert!(!hybrid_table_ready(true, false));
+    assert!(!hybrid_table_ready(false, true));
+    assert!(!hybrid_table_ready(true, true));
 }
 
 fn readable(list: &HostList, kind: ResourceType, view: &View) {

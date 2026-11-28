@@ -75,7 +75,7 @@ pub struct Asked {
     /// without the interface is copied or tagged where the title draws its
     /// interface into the frame (Series X).
     pub hudless: bool,
-    /// `VICTORY_STREAMLINE_PRESENT=1`: with DLSS and no frame generation,
+    /// `VICTORY_STREAMLINE_PRESENT=0` opts out; default with DLSS alone,
     /// our swap chain is Streamline's proxy of it, so that Streamline sees
     /// the presents (its bookkeeping per frame).
     pub present_hook: bool,
@@ -89,6 +89,23 @@ pub struct Asked {
     /// FidelityFX upscales, made for the Series S sizes only: FSR 3 frame
     /// generation, which needs that upscaling, runs on Series X with DLSS only.
     pub series_s: bool,
+}
+
+// DLSS alone needs per-present Streamline garbage collection. Leave the
+// existing frame generation and explicit diagnostic paths unchanged.
+fn hybrid_present_hook(setting: Option<&str>, dlss: bool, fg: bool, fsr: bool) -> bool {
+    setting.map_or(dlss && !fg && !fsr, |v| v.trim() == "1")
+}
+
+#[cfg(test)]
+#[test]
+fn hybrid_streamline_present_policy() {
+    assert!(hybrid_present_hook(None, true, false, false));
+    assert!(!hybrid_present_hook(None, false, false, false));
+    assert!(!hybrid_present_hook(None, true, true, false));
+    assert!(!hybrid_present_hook(None, true, false, true));
+    assert!(!hybrid_present_hook(Some("0"), true, false, false));
+    assert!(hybrid_present_hook(Some("1"), false, false, false));
 }
 
 impl Asked {
@@ -122,7 +139,7 @@ impl Asked {
             reactive: var("VICTORY_DLSS_REACTIVE").is_none_or(|v| v.trim() != "0"),
             log_dir: var("VICTORY_STREAMLINE_LOG").filter(|v| !v.trim().is_empty() && v.trim() != "0").map(PathBuf::from),
             hudless: var("VICTORY_FRAMEGEN_HUDLESS").is_none_or(|v| v.trim() != "0"),
-            present_hook: on("VICTORY_STREAMLINE_PRESENT"),
+            present_hook: hybrid_present_hook(var("VICTORY_STREAMLINE_PRESENT").as_deref(), on("VICTORY_DLSS"), framegen, fsr_framegen),
             fsr_framegen,
             fidelityfx_dir: fsr::dir_from_env(),
             series_s: var("VICTORY_MENU_CONSOLE").is_some_and(|c| c.trim() == "series-s"),
@@ -1043,7 +1060,7 @@ pub(crate) fn swap_chain_made(proxied: bool, error: Option<&windows::core::Error
     }
 }
 
-/// `VICTORY_STREAMLINE_PRESENT=1`, DLSS without frame generation: Streamline's
+/// DLSS without frame generation (opt out: `VICTORY_STREAMLINE_PRESENT=0`): Streamline's
 /// proxy of `swap_chain`, whose Present, ResizeBuffers and GetBuffer run
 /// Streamline's hooks first (its common plugin frees what it retired and
 /// keeps its video memory budget at each present; without it, it logs
@@ -1066,11 +1083,18 @@ pub(crate) fn present_hooked(swap_chain: IDXGISwapChain3) -> IDXGISwapChain3 {
         );
         return swap_chain;
     }
-    tracing::info!("Streamline: our swap chain is Streamline's proxy of it (VICTORY_STREAMLINE_PRESENT=1): it sees every present");
+    // SL 2.14.16 slUpgradeInterface constructs a proxy owning an extra
+    // native reference. Adopt the returned base interface, then QueryInterface
+    // for the actual interface we use. The original stays owned until success.
+    // SAFETY: successful upgrade returned one owned IDXGISwapChain proxy.
+    let proxy = unsafe { IDXGISwapChain::from_raw(raw) };
+    let Ok(upgraded) = proxy.cast::<IDXGISwapChain3>() else {
+        tracing::warn!("Streamline: proxy has no IDXGISwapChain3; keeping native presentation");
+        return swap_chain;
+    };
+    tracing::info!("Streamline: our swap chain is Streamline's proxy of it: per-present bookkeeping enabled");
     PRESENT_HOOKED.store(true, Release);
-    // SAFETY: the proxy's one reference, now ours; it implements the swap
-    // chain interfaces up to IDXGISwapChain4 and holds the swap chain.
-    unsafe { IDXGISwapChain3::from_raw(raw) }
+    upgraded
 }
 
 fn frame_token(sl: &Sl, index: u32) -> Option<*mut abi::FrameToken> {

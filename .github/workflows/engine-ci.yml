@@ -34,3 +34,8 @@ jobs:
         run: cargo test --locked -p victory-gpu --lib once_is_one_bounce_of_the_titles_light
       - name: Memory pressure regression
         run: cargo test --locked -p victory-gpu --lib residency::tests
+
+      - name: Table retry policy regression
+        run: cargo test --locked -p victory-gpu --lib hybrid_table_readiness_retries_after_pressure
+      - name: Streamline presentation policy regression
+        run: cargo test --locked -p victory-gpu --lib hybrid_streamline_present_policy
