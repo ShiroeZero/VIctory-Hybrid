@@ -11,3 +11,6 @@ This repository is the engine, separate from VIC-GUI. The pinned NVIDIA source a
 For example, a 320 MiB new upload request rounds to 320 MiB instead of 512 MiB. Existing spare-buffer reuse is unchanged, so this only matters when a new allocation is made. No fence waits, resource lifetimes, game content or security mechanisms are bypassed. No FPS gain or universal crash fix is claimed.
 
 Validation: cargo check and targeted unit test before import; gameplay A/B still needed on actual hardware, with identical graphics, cache state and location. Begin with baseline and compact alone, not all experiments simultaneously. Avoid automatic upstream merges until reviewed. Existing game saves, installed SDKs and caches must not be removed.
+
+## Presentation controls
+Hybrid starts in borderless fullscreen on the presenting window's monitor by default. Render resolution is unchanged. F1 → FULLSCREEN (NO BORDER) = OFF plus restart restores windowed mode. F3 toggles the small FPS overlay (hides the detailed panel too); F4 toggles detailed stats. Hotkeys work while the game has focus and F1 is closed. F1 saves preferences; hotkeys alone apply to the current run. Runtime Windows/GPU testing is still required.

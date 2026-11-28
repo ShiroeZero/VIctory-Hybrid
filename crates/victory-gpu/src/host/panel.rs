@@ -1,5 +1,5 @@
 //! The run's numbers on the picture, in every build (`VICTORY_PANEL=1`; off
-//! by default; F3 or the settings menu shows and hides it while our window
+//! by default; F4 or the settings menu shows and hides it while our window
 //! has the focus; the time spent recording is counted in diagnostics builds
 //! only): white
 //! text on a black box in the upper left corner of what is shown, so that a
@@ -16,8 +16,6 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F3};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use super::font::{colours, glyph};
 use super::{Host, HostList, transition};
@@ -46,20 +44,6 @@ fn asked() -> bool {
 pub(super) fn shown() -> &'static AtomicBool {
     static SHOWN: OnceLock<AtomicBool> = OnceLock::new();
     SHOWN.get_or_init(|| AtomicBool::new(asked()))
-}
-
-/// F3 was pressed since the last call, with one of our windows in front.
-fn pressed() -> bool {
-    static DOWN: AtomicBool = AtomicBool::new(false);
-    // SAFETY: a plain query.
-    let down = unsafe { GetAsyncKeyState(i32::from(VK_F3)) } < 0;
-    if DOWN.swap(down, Ordering::Relaxed) || !down {
-        return false;
-    }
-    let mut process = 0;
-    // SAFETY: plain queries; room for the answer.
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
-    process == std::process::id()
 }
 
 /// A box's characters in a line, and lines.
@@ -336,11 +320,8 @@ impl Panel {
     }
 
     /// A frame was presented; `line`: the counters go back to 0 right behind
-    /// this call. (Not shown it asks for the key's state and no more.)
+    /// this call. Hotkeys are handled by the settings menu's key thread.
     pub(super) fn frame(&mut self, line: bool) {
-        if pressed() {
-            shown().fetch_xor(true, Ordering::Relaxed);
-        }
         if !shown().load(Ordering::Relaxed) {
             self.frames = 0;
             return;

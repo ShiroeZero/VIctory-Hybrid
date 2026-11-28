@@ -28,7 +28,7 @@ use std::time::Duration;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_DOWN, VK_ESCAPE, VK_F1, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
+    GetAsyncKeyState, VK_DOWN, VK_ESCAPE, VK_F1, VK_F3, VK_F4, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -155,9 +155,9 @@ const ITEMS: &[Item] = &[
     // Someone else's mod (apps\victory\src\play.rs): downloaded at the next start, then loaded.
     Item { var: MFG, label: "MFG UNLOCKER (MOD, RTX 20/30)", values: UNSET_ON, live: false },
     Item { var: "VICTORY_MENU_FPS", label: "FRAME RATE CAP", values: &[("1000", "NONE"), ("120", "120"), ("60", "60"), ("30", "30 (THE GAME)")], live: false },
-    Item { var: "VICTORY_FPS_LINE", label: "FPS AT THE TOP", values: &[("1", "ON"), ("0", "OFF")], live: true },
-    Item { var: "VICTORY_PANEL", label: "STATS PANEL (F3)", values: &[("0", "OFF"), ("1", "ON")], live: true },
-    Item { var: "VICTORY_FULLSCREEN", label: "FULLSCREEN (NO BORDER)", values: UNSET_ON, live: false },
+    Item { var: "VICTORY_FPS_LINE", label: "FPS AT THE TOP (F3)", values: &[("1", "ON"), ("0", "OFF")], live: true },
+    Item { var: "VICTORY_PANEL", label: "STATS PANEL (F4)", values: &[("0", "OFF"), ("1", "ON")], live: true },
+    Item { var: "VICTORY_FULLSCREEN", label: "FULLSCREEN (NO BORDER)", values: &[("1", "ON"), ("0", "OFF")], live: false },
     Item { var: "VICTORY_MOUSE_CAPTURE", label: "MOUSE CAPTURE", values: UNSET_ON, live: false },
     // Keys and sensitivity in bindings.ini in %LOCALAPPDATA%\victory (apps\victory\src\play.rs).
     Item { var: "VICTORY_MNK", label: "MOUSE AND KEYBOARD", values: UNSET_ON, live: false },
@@ -325,7 +325,7 @@ fn fps_line() -> Option<String> {
     if !fps_line_on().load(Ordering::Relaxed) {
         return None;
     }
-    // The stats panel has that corner (F3), and says the same.
+    // The stats panel has that corner (F4), and says the same.
     if super::panel::shown().load(Ordering::Relaxed) {
         return None;
     }
@@ -362,7 +362,7 @@ fn keys() -> &'static Mutex<Vec<u16>> {
     static KEYS: OnceLock<Mutex<Vec<u16>>> = OnceLock::new();
     KEYS.get_or_init(|| {
         let _ = std::thread::Builder::new().name("settings menu keys".into()).spawn(|| {
-            const WATCHED: [u16; 7] = [VK_F1, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE];
+            const WATCHED: [u16; 9] = [VK_F1, VK_F3, VK_F4, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE];
             let mut was = [false; WATCHED.len()];
             loop {
                 std::thread::sleep(Duration::from_millis(10));
@@ -920,6 +920,29 @@ impl Menu {
         }
     }
 
+    /// Overlay hotkeys share the foreground-only edge-triggered key thread.
+    /// F3 hides both overlays if either is visible, otherwise shows the small FPS line.
+    /// F4 toggles the detailed panel independently. Keep the F1 menu state in sync.
+    fn overlay_hotkey(&mut self, vk: u16) {
+        let set = |menu: &mut Self, var: &str, on: bool| {
+            if let Some(i) = ITEMS.iter().position(|item| item.var == var) {
+                menu.values[i] = if on { "1" } else { "0" }.to_owned();
+                menu.apply_live(i);
+            }
+        };
+        let fps = fps_line_on().load(Ordering::Relaxed);
+        let panel = super::panel::shown().load(Ordering::Relaxed);
+        match vk {
+            VK_F3 => {
+                set(self, "VICTORY_PANEL", false);
+                set(self, "VICTORY_FPS_LINE", !(fps || panel));
+            }
+            VK_F4 => set(self, "VICTORY_PANEL", !panel),
+            _ => return,
+        }
+        self.changed = true;
+    }
+
     /// A frame was presented: the keys pressed since the last one.
     pub(super) fn frame(&mut self) {
         self.warmup();
@@ -930,6 +953,10 @@ impl Menu {
         }
         for vk in pressed {
             let open = Self::open();
+            if !open && (vk == VK_F3 || vk == VK_F4) {
+                self.overlay_hotkey(vk);
+                continue;
+            }
             // Esc in the key bindings: a wait for a key ends, else back to the settings.
             if open && vk == VK_ESCAPE && let Some(b) = self.binds.as_mut() {
                 if b.waiting.take().is_none() {

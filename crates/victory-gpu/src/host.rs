@@ -10591,6 +10591,9 @@ impl Host {
             Some(hwnd) => hwnd,
             None => window(width, height)?,
         };
+        if std::env::var_os("VICTORY_FULLSCREEN").is_none_or(|v| v != "0") {
+            hybrid_borderless(hwnd);
+        }
         self.log_video_memory("right before the swap chain is made");
         // SAFETY: plain object creation for our window.
         unsafe {
@@ -11244,6 +11247,37 @@ fn root_with_direct_heaps(device: &ID3D12Device) -> bool {
         let Some(blob) = blob else { return false };
         let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
         device.CreateRootSignature::<ID3D12RootSignature>(0, bytes).is_ok()
+    }
+}
+
+/// Resize the actual presenting window to its monitor, without changing render
+/// resolution or requesting DXGI exclusive fullscreen. Fall back to the old
+/// window style if the resize is refused.
+fn hybrid_borderless(hwnd: HWND) {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    // SAFETY: hwnd is the selected presenting window; all structs live for the calls.
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            tracing::warn!("Hybrid fullscreen: monitor bounds unavailable");
+            return;
+        }
+        let r = info.rcMonitor;
+        let width = r.right - r.left;
+        let height = r.bottom - r.top;
+        if width <= 0 || height <= 0 { return; }
+        let old = GetWindowLongW(hwnd, GWL_STYLE);
+        let style = (old & !(WS_OVERLAPPEDWINDOW.0 as i32)) | WS_POPUP.0 as i32;
+        let _ = SetWindowLongW(hwnd, GWL_STYLE, style);
+        let flags = SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOZORDER | SWP_NOACTIVATE;
+        if let Err(error) = SetWindowPos(hwnd, None, r.left, r.top, width, height, flags) {
+            let _ = SetWindowLongW(hwnd, GWL_STYLE, old);
+            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            tracing::warn!(%error, "Hybrid fullscreen: window resize refused; restored window style");
+        } else {
+            tracing::info!(width, height, "Hybrid fullscreen: borderless monitor-sized window");
+        }
     }
 }
 
