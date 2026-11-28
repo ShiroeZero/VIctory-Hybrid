@@ -1,0 +1,20 @@
+name: Engine validation
+on:
+  push:
+    branches: [main]
+    paths: ['Cargo.toml','Cargo.lock','crates/**','apps/**','scripts/**','.github/workflows/engine-ci.yml']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check source
+        if: ${{ hashFiles('Cargo.toml') != '' }}
+        run: cargo check --release --locked -p victory
+      - name: Upload bucket unit test
+        if: ${{ hashFiles('Cargo.toml') != '' }}
+        run: cargo test --locked -p victory-gpu --lib hybrid_upload_bucket_rounding

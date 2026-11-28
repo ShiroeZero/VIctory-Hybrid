@@ -1,0 +1,64 @@
+name: Import pinned engine source
+on:
+  push:
+    branches: [main]
+    paths: ['bootstrap/**', '.github/workflows/import-engine.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: hybrid-source-import
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check repository has not been imported
+        id: state
+        shell: pwsh
+        run: |
+          if (Test-Path Cargo.toml) { "imported=true" >> $env:GITHUB_OUTPUT }
+          else { "imported=false" >> $env:GITHUB_OUTPUT }
+      - name: Prepare pinned source and apply reviewed experiments
+        if: steps.state.outputs.imported == 'false'
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'hybrid-engine'
+          & .\bootstrap\InstallHybrid.ps1 -Destination $stage -SkipBuild
+          if (!(Test-Path (Join-Path $stage 'HYBRID.md'))) { throw 'Missing imported source' }
+          python .\bootstrap\patch_memory.py $stage
+          if ($LASTEXITCODE -ne 0) { throw 'Upload patch failed' }
+          git -C $stage diff --check
+          if ($LASTEXITCODE -ne 0) { throw 'Patch whitespace check failed' }
+      - name: Validate Rust changes
+        if: steps.state.outputs.imported == 'false'
+        shell: pwsh
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP 'hybrid-engine')
+          cargo check --release --locked -p victory
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo check failed' }
+          cargo test --locked -p victory-gpu --lib hybrid_upload_bucket_rounding
+          if ($LASTEXITCODE -ne 0) { throw 'Upload bucket test failed' }
+      - name: Preserve upstream history and publish source
+        if: steps.state.outputs.imported == 'false'
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'hybrid-engine'
+          function Assert-Git { if ($LASTEXITCODE -ne 0) { throw 'Git command failed' } }
+          git -C $stage config user.name 'github-actions[bot]'; Assert-Git
+          git -C $stage config user.email '41898282+github-actions[bot]@users.noreply.github.com'; Assert-Git
+          # Keep our own workflows only. Never execute or publish inherited upstream automation.
+          if (Test-Path (Join-Path $stage '.github/workflows')) {
+            git -C $stage rm -r .github/workflows; Assert-Git
+          }
+          git -C $stage add -A; Assert-Git
+          git -C $stage commit -m 'Port reviewed Hybrid experiments to pinned NVIDIA engine'; Assert-Git
+          git config user.name 'github-actions[bot]'; Assert-Git
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'; Assert-Git
+          git fetch $stage main; Assert-Git
+          git merge --allow-unrelated-histories --no-ff FETCH_HEAD -m 'Import validated engine source with upstream history'; Assert-Git
+          if (!(Test-Path Cargo.toml) -or !(Test-Path LICENSE)) { throw 'Source or license missing' }
+          git push origin HEAD:main; Assert-Git
