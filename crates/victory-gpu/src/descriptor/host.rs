@@ -2282,6 +2282,23 @@ impl Drop for QueueGuard<'_> {
     }
 }
 
+// Search in the same cursor-first order as the old per-slot walk, but skip
+// a blocked candidate and all starts that would include its occupied slot.
+// Physical heap ends never join. The second range may cross the cursor.
+fn hybrid_dynamic_run(taken: &[bool], cursor: usize, n: usize) -> Option<usize> {
+    if n == 0 || n > taken.len() || cursor > taken.len() { return None; }
+    let find = |mut at: usize, end: usize| {
+        while n <= end.saturating_sub(at) {
+            match taken[at..at + n].iter().position(|&busy| busy) {
+                None => return Some(at),
+                Some(i) => at += i + 1,
+            }
+        }
+        None
+    };
+    find(cursor, taken.len()).or_else(|| find(0, cursor.saturating_add(n - 1).min(taken.len())))
+}
+
 impl HostHeap {
     /// The queue of textures picked by index, locked by place `site`
     /// (`super::queue_site`); the lock taken, a wait for it, and how long
@@ -2330,33 +2347,23 @@ impl HostHeap {
         let enough = self.free.load(std::sync::atomic::Ordering::Relaxed) >= n
             && n < self.too_long.load(std::sync::atomic::Ordering::Relaxed);
         let n = n as usize;
-        // Search from `next` on, then from the start (extending past cursor by
-        // n - 1 so contiguous runs crossing the cursor are not missed).
         let cursor = *next as usize;
         let end = self.dynamic as usize;
-        let second_end = cursor.saturating_add(n.saturating_sub(1)).min(end);
-        let starts = (cursor..end).chain(0..second_end);
-        let mut run = 0;
-        let mut found = None;
-        let mut last = usize::MAX;
-        for at in starts.take(if enough { usize::MAX } else { 0 }) {
-            // A run cannot wrap past the end.
-            if at != last.wrapping_add(1) {
-                run = 0;
-            }
-            last = at;
-            run = if taken[at] { 0 } else { run + 1 };
-            if run == n {
-                found = Some(at + 1 - n);
-                break;
-            }
-        }
+        let found = if enough { hybrid_dynamic_run(taken, cursor, n) } else { None };
         let Some(first) = found else {
             if enough {
                 self.too_long.fetch_min(n as u32, std::sync::atomic::Ordering::Relaxed);
             }
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(n, "no free dynamic descriptor slots: a table is not made"));
+            // Count actual allocation refusals, not just the first warning.
+            // Power-of-two reporting keeps a failure storm out of the log hot path.
+            static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let refused = REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if refused.is_power_of_two() {
+                let free = self.free.load(std::sync::atomic::Ordering::Relaxed);
+                let failed_run = self.too_long.load(std::sync::atomic::Ordering::Relaxed);
+                tracing::warn!(refused, n, free, capacity = self.dynamic, failed_run,
+                    fragmented = free >= n as u32, "no free dynamic descriptor slots: a table is not made");
+            }
             #[cfg(feature = "diagnostics")]
             {
                 use crate::copystat::{C, add};
@@ -6867,6 +6874,24 @@ mod tests {
         let mut plain = TextureQueue::default();
         plain.written(40, 1, 0, false);
         assert!(plain.take_out(40));
+    }
+
+    #[test]
+    fn hybrid_queue_tests_dynamic_search_matches_reference() {
+        // Exhaust all small heap occupancy patterns and cursor/request pairs.
+        for mask in 0u16..256 {
+            let bits: Vec<bool> = (0..8).map(|i| mask & (1 << i) != 0).collect();
+            for cursor in 0usize..8 {
+                for n in 1usize..=8 {
+                    let expected = (cursor..8).chain(0..cursor).find(|&at| {
+                        at + n <= 8 && bits[at..at + n].iter().all(|&busy| !busy)
+                    });
+                    assert_eq!(hybrid_dynamic_run(&bits, cursor, n), expected, "{mask} {cursor} {n}");
+                }
+            }
+        }
+        assert_eq!(hybrid_dynamic_run(&[], 0, 1), None);
+        assert_eq!(hybrid_dynamic_run(&[false], 0, 0), None);
     }
 
     #[test]

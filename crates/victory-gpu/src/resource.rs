@@ -1886,7 +1886,7 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
         // world makes in its first frame ([`targets_room_kept`]) counts as
         // used.
         Some([budget, used, ..]) => {
-            used.saturating_sub(crate::pool::texture_room()) + crate::shadow::card_room_kept() + targets_room_kept()
+            used.saturating_sub(crate::pool::texture_room()).saturating_add(crate::shadow::card_room_kept()).saturating_add(targets_room_kept(budget))
                 < room_line(budget)
         }
         None => filled < WITHOUT_BUDGET,
@@ -1921,7 +1921,7 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
 /// for targets against a line of 9,527 MB). The reserve comes back when
 /// the targets grow by 64 MiB again (a new scene's), for as long again.
 #[cfg(windows)]
-pub(crate) fn targets_room_kept() -> u64 {
+pub(crate) fn targets_room_kept(budget: u64) -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let most = *MOST.get_or_init(|| {
@@ -1947,7 +1947,29 @@ pub(crate) fn targets_room_kept() -> u64 {
     let (last, since) = targets_seen(last, since, targets, now);
     GREW[0].store(last, Relaxed);
     GREW[1].store(since, Relaxed);
-    targets_kept(most, targets, now.saturating_sub(since), settle)
+    static ADAPT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let adaptive = *ADAPT.get_or_init(|| {
+        std::env::var_os("VICTORY_CARD_ROOM_FOR_TARGETS_MB").is_none()
+            && std::env::var_os("VICTORY_HYBRID_ADAPT_TARGET_ROOM").is_none_or(|v| v != "0")
+    });
+    let kept = hybrid_targets_kept(most, targets, now.saturating_sub(since), settle, budget, adaptive);
+    // The effective value is already included in room_terms' periodic census.
+    kept
+}
+
+/// Small-budget cards can have a stable, lower-resolution target set below
+/// the old half-reserve threshold. Relax only after observed growth settles;
+/// retain a burst margin in addition to the existing room_line headroom.
+/// Explicit reserve overrides, unknown budgets and large cards keep legacy policy.
+#[cfg(any(windows, test))]
+fn hybrid_targets_kept(most: u64, targets: u64, still_ms: u64, settle: u64, budget: u64, adaptive: bool) -> u64 {
+    const MIB: u64 = 1 << 20;
+    let legacy = targets_kept(most, targets, still_ms, settle);
+    if !adaptive || budget == 0 || budget > 8192 * MIB || settle == 0 || still_ms < settle
+        || targets < 1024 * MIB || targets >= most / 2 {
+        return legacy;
+    }
+    legacy.min((budget / 16).max(512 * MIB))
 }
 
 /// [`targets_room_kept`]'s record of the targets' bytes (`last`) and of
@@ -1995,7 +2017,7 @@ pub(crate) fn room_terms(memory: Option<[u64; 4]>) -> Option<[u64; 6]> {
             used,
             crate::pool::texture_room(),
             crate::shadow::card_room_kept(),
-            targets_room_kept(),
+            targets_room_kept(budget),
             room_line(budget),
         ]
         .map(|bytes| bytes >> 20),
@@ -2331,8 +2353,8 @@ pub(crate) fn let_go_idle() {
     let (idle_ms, most) = match memory {
         Some([budget, used, ..]) if keep => {
             let used = used.saturating_sub(crate::pool::texture_room())
-                + crate::shadow::card_room_kept()
-                + targets_room_kept();
+                .saturating_add(crate::shadow::card_room_kept())
+                .saturating_add(targets_room_kept(budget));
             crate::host::vram_keep_below(budget, used, room_line(budget))
         }
         _ => (crate::host::vram_idle_ms(memory), u64::MAX),
@@ -5184,6 +5206,23 @@ float4 lit() : SV_Target { return 1.0; }
         // The resource keeps the heap alive.
         assert_eq!(slot::<Release>(heap, 0x10)(heap), 1);
         assert_eq!(slot::<Release>(placed, 0x10)(placed), 0);
+    }
+
+    #[test]
+    fn hybrid_texture_tests_target_reserve() {
+        const M: u64 = 1 << 20;
+        let kept = |targets, elapsed, settle, budget, adaptive| hybrid_targets_kept(3072 * M, targets * M, elapsed, settle, budget * M, adaptive) / M;
+        assert_eq!(kept(1116, 20_000, 20_000, 7188, true), 512);
+        assert_eq!(kept(1116, 19_999, 20_000, 7188, true), 1956);
+        assert_eq!(kept(652, 60_000, 20_000, 7188, true), 2420);
+        assert_eq!(kept(1116, 60_000, 0, 7188, true), 1956);
+        assert_eq!(kept(1116, 60_000, 20_000, 7188, false), 1956);
+        assert_eq!(kept(1116, 60_000, 20_000, 0, true), 1956);
+        assert_eq!(kept(1116, 60_000, 20_000, 12000, true), 1956);
+        assert_eq!(kept(2432, 20_000, 20_000, 7188, true), 0);
+        let (_, grew) = targets_seen(1116 * M, 1000, 1180 * M, 30_000);
+        assert_eq!(kept(1180, 30_000 - grew, 20_000, 7188, true), 1892);
+        assert_eq!(hybrid_targets_kept(u64::MAX, 0, u64::MAX, 1, u64::MAX, true), u64::MAX);
     }
 
     #[test]

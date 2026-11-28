@@ -188,7 +188,7 @@ fn memory(host: &Host, size: u64) -> Option<Memory> {
         }
         rounded
     } else {
-        size.max(8 << 20).next_power_of_two()
+        hybrid_upload_bucket(size, false)?
     };
     let mapped = if on_card() { host.mapped_card_buffer(size, false) } else { None };
     let (buffer, data) = match mapped {
@@ -205,12 +205,23 @@ fn memory(host: &Host, size: u64) -> Option<Memory> {
 
 /// The submission has run.
 pub(super) fn give_back(memory: Memory) {
-    let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
-    spare.push(memory);
-    spare.sort_by_key(|m| std::cmp::Reverse(m.size));
-    while spare.iter().map(|m| m.size).sum::<u64>() > kept() {
-        spare.remove(0);
+    // Only buffers returned by completed submissions reach this pool.
+    // Keep the upstream cap normally; trim idle ownership under host pressure.
+    let cap = if crate::residency::pressured() { kept().min(128 << 20) } else { kept() };
+    let mut discarded = Vec::new();
+    {
+        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        spare.push(memory);
+        spare.sort_by_key(|m| m.size);
+        let mut bytes = spare.iter().fold(0u64, |sum, m| sum.saturating_add(m.size));
+        while bytes > cap {
+            let Some(m) = spare.pop() else { break };
+            bytes = bytes.saturating_sub(m.size);
+            discarded.push(m);
+        }
     }
+    // COM release may be expensive; never perform it under the pool mutex.
+    drop(discarded);
 }
 
 /// Since the last frame-rate line: bytes copied, runs copied, words stored,
