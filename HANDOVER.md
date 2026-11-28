@@ -1,4 +1,9 @@
 # CURRENT HANDOVER — 29 November 2026 (WIB)
+
+## Latest release checkpoint — 29 November 2026 WIB
+- Candidate ecadf48a7141aa1b7535c1e2ef0ee6eba8986068 passed all eight Windows validation steps ([CI](https://github.com/ShiroeZero/VIctory-Hybrid/actions/runs/46174141184)); PR #1 merged into main as 3d03adfb2d580a31e647f17d47c8b67e2c897a1f. Merge-triggered CI [46174948421](https://github.com/ShiroeZero/VIctory-Hybrid/actions/runs/46174948421) in_progress at checkpoint. Previous functional baseline 02a78e2 remains recoverable. No hardware performance or visual correctness result yet. Once main CI is green, use existing managed profile D:\VIctory-Hybrid, Update & Build once, Play (not preload), same scene/settings; preserve all data.
+- VIC-GUI v0.6.4 published successfully ([release](https://github.com/ShiroeZero/VIC-GUI/releases/tag/v0.6.4), [CI](https://github.com/ShiroeZero/VIC-GUI/actions/runs/46174238096)); user installation not confirmed. Current open items remain Streamline proxy, Wave64, high-slot descriptor remapping and deeper submission/lighting work.
+
 This section supersedes earlier dated instructions below. Read the current HEAD and CI before changes. Do not assume work continued after a chat ended.
 
 ## Integrated budget / descriptor / submission package — candidate (29 Nov 2026 WIB)
