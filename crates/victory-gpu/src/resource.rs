@@ -1381,6 +1381,8 @@ struct Hosted {
     used: std::sync::atomic::AtomicU64,
     /// The host refused to make it: not tried again.
     refused: std::sync::atomic::AtomicBool,
+    /// A transient streamed-texture allocation denial is retried on demand.
+    retry_at: std::sync::atomic::AtomicU64,
     /// Its host copy was let go as idle once.
     gone: std::sync::atomic::AtomicBool,
     /// A texture of [`PLACED_TEXTURES`].
@@ -1874,7 +1876,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
     }
     let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
     if made.is_none() {
-        if !make || r.host.refused.load(Relaxed) {
+        if !make || r.host.refused.load(Relaxed) || crate::host::now_ms() < r.host.retry_at.load(Relaxed) {
             return None;
         }
         let clear = r
@@ -1934,15 +1936,26 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         let alias = (!fills(&r.desc)).then(|| (r.data() as usize, footprint(&r.desc).map_or(0, |f| f.size)));
         let (texture, aliased_rt) = match texture {
             Some(texture) => (Some(texture), None),
-            None => match host_texture_as(&r.desc.levels_from(base), r.host.state, clear, false, alias) {
-                Some((t, aliased_rt)) => (Some(t), aliased_rt),
-                None => (None, None),
+            None => {
+                // Scope the signal to the final allocation, not an earlier
+                // reserved-texture attempt or a caller on this thread.
+                take_texture_deferred();
+                match host_texture_as(&r.desc.levels_from(base), r.host.state, clear, false, alias) {
+                    Some((t, aliased_rt)) => (Some(t), aliased_rt),
+                    None => (None, None),
+                }
             },
         };
+        let deferred = take_texture_deferred();
         let Some(texture) = texture else {
-            r.host.refused.store(true, Relaxed);
+            if deferred {
+                r.host.retry_at.store(crate::host::now_ms().saturating_add(1000), Relaxed);
+            } else {
+                r.host.refused.store(true, Relaxed);
+            }
             return None;
         };
+        r.host.retry_at.store(0, Relaxed);
         r.host.twin_tried.store(false, Relaxed);
         let state = crate::host::legal_state(&texture, crate::host::texture_state(r.host.state));
         let mut host = match (tiled, aliased_rt) {
@@ -2035,6 +2048,68 @@ pub(crate) fn object_texture_bytes(this: This) -> Option<u64> {
         return None;
     }
     footprint(&resource(this).desc).map(|f| f.size)
+}
+
+/// Hybrid: a real heap/committed allocation must fit the current local
+/// budget on small discrete-GPU configurations, even if an earlier logical
+/// texture admission assumed that it could reuse free pool pieces.
+#[cfg(windows)]
+pub(crate) fn hybrid_vram_guard_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_HYBRID_VRAM_GUARD").is_none_or(|v| v != "0"))
+}
+
+#[cfg(any(windows, test))]
+fn growth_fits(memory: Option<[u64; 4]>, bytes: u64) -> bool {
+    // Unknown/zero budget or large cards: leave upstream policy alone.
+    memory.is_none_or(|[budget, used, ..]| {
+        budget == 0 || budget > (12 << 30) || (used < budget && bytes <= budget - used)
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn hybrid_texture_growth_allowed(bytes: u64) -> bool {
+    if !hybrid_vram_guard_on() { return true; }
+    let memory = crate::host::host().and_then(|h| h.video_memory());
+    if growth_fits(memory, bytes) { return true; }
+    static BLOCKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = BLOCKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n.is_power_of_two() {
+        tracing::info!(so_far = n, bytes, ?memory, "hybrid: deferred new streamed-texture allocation at local budget; existing pool reuse remains allowed");
+    }
+    false
+}
+
+#[cfg(windows)]
+thread_local! {
+    static TEXTURE_DEFERRED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(windows)]
+fn take_texture_deferred() -> bool { TEXTURE_DEFERRED.replace(false) }
+
+#[cfg(windows)]
+fn texture_deferred() { TEXTURE_DEFERRED.set(true); }
+
+#[cfg(all(test, windows))]
+#[test]
+fn hybrid_texture_growth_obeys_real_budget() {
+    let mb = 1u64 << 20;
+    assert!(!growth_fits(Some([7188 * mb, 8636 * mb, 0, 0]), 64 * mb));
+    assert!(!growth_fits(Some([7188 * mb, 7150 * mb, 0, 0]), 64 * mb));
+    assert!(growth_fits(Some([7188 * mb, 7124 * mb, 0, 0]), 64 * mb));
+    assert!(growth_fits(None, 64 * mb));
+    assert!(growth_fits(Some([16 << 30, 17 << 30, 0, 0]), 64 * mb));
+    assert!(growth_fits(Some([0, 0, 0, 0]), 64 * mb));
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn hybrid_texture_defer_is_taken_once() {
+    take_texture_deferred();
+    texture_deferred();
+    assert!(take_texture_deferred());
+    assert!(!take_texture_deferred());
 }
 
 /// Whether more host copies of textures the title fills may be made for
@@ -4165,6 +4240,17 @@ fn host_texture_as(
             return Some((t, Some(fp)));
         }
     }
+    // The pool could not provide a compatible piece. Do not turn a denied
+    // 64 MiB heap growth into an unchecked committed-texture allocation.
+    // Reserved textures and essential render targets are not subject to this
+    // optional-streaming guard; their existing paths remain untouched.
+    if !reserved && fills(desc) && hybrid_vram_guard_on() {
+        let allocation = unsafe { host.device.GetResourceAllocationInfo(0, &[*(&raw const d).cast::<D3D12_RESOURCE_DESC>()]) };
+        if allocation.SizeInBytes != u64::MAX && !hybrid_texture_growth_allowed(allocation.SizeInBytes) {
+            texture_deferred();
+            return None;
+        }
+    }
     let mut texture: Option<ID3D12Resource> = None;
     let made = if reserved {
         // The card's own layout of 64 KiB tiles, which a reserved texture
@@ -4208,6 +4294,10 @@ fn host_texture_as(
     };
     if let Err(e) = &made {
         crate::residency::allocation_error(e);
+        if !reserved && fills(desc) && hybrid_vram_guard_on() && e.code() == windows::Win32::Foundation::E_OUTOFMEMORY
+            && unsafe { host.device.GetDeviceRemovedReason() }.is_ok() {
+            texture_deferred();
+        }
         tracing::warn!(error = %e, desc = ?d, reserved, "no host texture");
     }
     if !reserved
@@ -4215,6 +4305,11 @@ fn host_texture_as(
         && let Some(t) = &texture
         && let Err(e) = crate::host::resident_soon(&host.device, t, true)
     {
+        crate::residency::allocation_error(&e);
+        if fills(desc) && hybrid_vram_guard_on() && e.code() == windows::Win32::Foundation::E_OUTOFMEMORY
+            && unsafe { host.device.GetDeviceRemovedReason() }.is_ok() {
+            texture_deferred();
+        }
         tracing::warn!(error = %e, desc = ?d, "a host texture is not resident");
         texture = None;
     }
@@ -4374,6 +4469,7 @@ fn hand_out_resource(
             clear: (!clear.is_null()).then(|| unsafe { clear.cast::<[u32; 5]>().read_unaligned() }),
             used: std::sync::atomic::AtomicU64::new(0),
             refused: std::sync::atomic::AtomicBool::new(false),
+            retry_at: std::sync::atomic::AtomicU64::new(0),
             gone: std::sync::atomic::AtomicBool::new(false),
             placed: std::sync::atomic::AtomicBool::new(false),
             wanted: std::sync::atomic::AtomicU32::new(u32::MAX),

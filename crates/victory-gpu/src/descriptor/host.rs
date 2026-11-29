@@ -6851,7 +6851,11 @@ fn keep_shown() -> u8 {
 /// the surface until the upload lands.
 fn keep_checked() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("VICTORY_KEEP_SHOWN").is_ok_and(|v| v.trim() == "checked"))
+    *ON.get_or_init(|| match std::env::var("VICTORY_KEEP_SHOWN") {
+        Ok(v) => v.trim() == "checked",
+        Err(std::env::VarError::NotPresent) => crate::resource::hybrid_vram_guard_on(),
+        Err(_) => false,
+    })
 }
 
 /// Since the start, under `VICTORY_KEEP_SHOWN=checked`: `[0]` moved slots
