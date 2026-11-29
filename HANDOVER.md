@@ -1,5 +1,9 @@
 # CURRENT HANDOVER — 29 November 2026 (WIB)
 
+## Validated CPU submission recovery — 29 Nov 2026 WIB
+- Engine PR #3 merged as 85f8ef656ea62f311e5e872978e5ba8c9c68a136; candidate c020414ba82edeb8e8f1973672e2808b1bb72e56 passed all 18 source/regression validation steps ([CI 46211228776](https://github.com/ShiroeZero/VIctory-Hybrid/actions/runs/46211228776)). Merge CI [46212770202](https://github.com/ShiroeZero/VIctory-Hybrid/actions/runs/46212770202) in_progress. Existing managed D:\VIctory-Hybrid profile, Update & Build once and Play Game with same settings; preserve cache, save, SDK and installation. No preload or GUI version bump. GPU performance and visual correctness unverified. Compare submission/refresh timing, early heap rounds/marks, FPS/frame-time and memory census in next gameplay log.
+
+
 ## CPU submission recovery candidate — 29 November 2026 WIB
 - Based on 745081c4f7a50f6982ebe17b13123eb1eb290063, after user reports improved textures with lower perceived FPS. Post-merge CI 46209100299 passed. Latest gameplay excerpt: median submission 53.7ms; refresh 13.6ms; ~42 heap sync preparations/frame and all unmarked; ~4527 of 5365 refreshes known no-copy. Different scene from earlier run, not a matched benchmark.
 - Direct cut submission path now uses existing heap round_after_now before detach when VICTORY_HEAP_SYNC_AT_SUBMIT is enabled. Held queue parts take marks only after actual waits are met (forced presents use old fresh-round fallback). Scope restores thread-local marks even on unwind. Existing PREP_FLOOR, waited-for-flights re-sync, async queue path and all fence behavior retained. First round can still be unmarked before worker initializes. No forced async/thin changes. Expected overlap, not measured gain.
