@@ -1,5 +1,9 @@
 # CURRENT HANDOVER — 29 November 2026 (WIB)
 
+## Validated integrated NVIDIA merge checkpoint
+- PR #2 merged as be5aa5e986f06324577627c0fa4d6594d93f9578; candidate 70dfee7fa06be494a259ec9dd37d34ca435fad95 passed all combined Windows CI steps ([run 46208512150](https://github.com/ShiroeZero/VIctory-Hybrid/actions/runs/46208512150)). Merge CI [46209100299](https://github.com/ShiroeZero/VIctory-Hybrid/actions/runs/46209100299) in_progress at this checkpoint. Existing managed profile D:\VIctory-Hybrid, Update & Build once, Play Game with existing settings, no forced preload. GPU runtime and FPS still unverified. Preserve all caches, saves and installations; GUI v0.6.4 unchanged.
+
+
 ## Combined validation gate
 - Current integration includes upstream 05a269d, 71add4c9, aec5c860 (adapted), 9e8af3e8, 24308042, 2396eda7, cc3b4655, c9c53541 (descriptor/eviction, retain explicit flat reserve), 3e803d88 (adapted), 041d0ee6 and 225cba4e. Add CI for upstream parallel-copy partition and dirty-range coalescing. Prior branch head 380c938 triggered CI 46208409768; final combined head needs its own CI. Merge conflict resolved by merge parent 0942ba7; no main source overwritten.
 - 9e61270f FG gate requires a newer Streamline movie path; a38716d9 and b02c8334 require newer resource APIs absent here; these are deferred, not integrated. Remaining large upstream changes (including Wave64/face shader translation, shader cache key changes, pool refactors, CPU scheduling, sampled marks and high-slot changes) not ported wholesale. Translator source/cache fingerprint unchanged in this package; avoid forcing cache rebuild or preload. No actual FPS benchmark or guarantee.
