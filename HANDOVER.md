@@ -1,5 +1,9 @@
 # CURRENT HANDOVER — 29 November 2026 (WIB)
 
+## Upstream integration extension
+- Applied: cc3b4655; c9c53541 descriptor neutral/eviction; c9c53541 eviction threshold (keep explicit flat reserve); 3e803d88 per-channel ambient scrub (adapted). Deferred: 9e61270f: Error: context mismatch: /// part without waiting. The caller at the title's Present passes its own /// `now_ms`; the async w. CI pending. Keep cache/save/profile and explicit overrides. Ambient helper shader is recompiled normally; no bulk preload.
+
+
 ## Upstream optimization integration — 29 Nov 2026 WIB
 - Upstream main f9dfb76, release v2026.11.28.03. Candidate retains 05a269d peak reserve and Renderer Recovery. Applied: 71add4c9; 9e8af3e8; 24308042; 2396eda7; aec5c860 (adapted to HashMap queue). Deferred for patch context mismatch: none.
 - Main since previous PR base changed only HANDOVER.md; merge it as second parent, retain both handover histories. Add Windows format/descriptor regression filters. Runtime not verified, no forced preload, cache/save/settings/install untouched. No blanket upstream merge.
