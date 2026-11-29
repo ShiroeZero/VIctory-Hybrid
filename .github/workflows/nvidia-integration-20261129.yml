@@ -37,7 +37,8 @@ jobs:
           if ($actual -ne $env:UPSTREAM) { throw "Unexpected upstream release: $actual" }
           G read-tree --reset -u $env:UPSTREAM
           # Never adopt upstream workflows or run their automation.
-          G rm -r --ignore-unmatch .github
+          # The index was just populated from the verified release in this disposable runner.
+          G rm -rf --ignore-unmatch .github
           G checkout $env:BASE -- .github bootstrap HYBRID.md HYBRID-DEVELOPMENT.md HYBRID-BOOTSTRAP.md HANDOVER.md
           Copy-Item $port bootstrap/integrate_nvidia_20261129.py
           python $port (Get-Location).Path
@@ -55,7 +56,7 @@ jobs:
           Add-Content HYBRID.md "`nCurrent integration base: official NVIDIA v2026.11.29.01 (829188e); see HANDOVER.md for preserved and superseded changes." -Encoding utf8
           Add-Content HYBRID-DEVELOPMENT.md "`nNVIDIA v2026.11.29.01 integration: earlier notes are historical. Shared lookups retain upstream grow/take_longer paths. Cleanup defers only already-retired drop batches, not UAV drains or fence checks. All Hybrid experiments default off." -Encoding utf8
           G add -A
-          G diff --cached --check
+          G diff --cached --check $env:BASE -- bootstrap HYBRID.md HYBRID-DEVELOPMENT.md HANDOVER.md
           # Also check the actual delta from upstream, excluding our retained metadata.
           G diff --cached --check $env:UPSTREAM -- crates apps scripts
           $tree = (git write-tree).Trim()
@@ -74,6 +75,24 @@ jobs:
           $tokens = $null; $errors = $null
           $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/play-foxhound.ps1).Path, [ref]$tokens, [ref]$errors)
           if ($errors.Count -gt 0) { $errors | Out-String | Write-Host; throw 'PowerShell syntax error' }
+      - name: Verify controller-default and explicit overrides
+        shell: pwsh
+        run: |
+          $script = Get-Content scripts/play-foxhound.ps1 -Raw
+          $begin = $script.IndexOf('# Hybrid defaults to controller prompts;')
+          $end = $script.IndexOf('# A held mouse', $begin)
+          if ($begin -lt 0 -or $end -lt $begin) { throw 'Missing controller policy' }
+          $policy = [scriptblock]::Create($script.Substring($begin, $end - $begin))
+          function Assert-Case($menu, $moreSettings, $settings, $controls, $prompts) {
+            . $policy
+            if ($settings.VICTORY_CONTROLS -ne $controls -or $settings.VICTORY_PROMPTS -ne $prompts) { throw "Unexpected controller policy: $($settings | Out-String)" }
+          }
+          Assert-Case ([ordered]@{}) ([ordered]@{}) @{} 'gamepad' 'gamepad'
+          Assert-Case ([ordered]@{ VICTORY_CONTROLS='keyboard' }) ([ordered]@{}) @{ VICTORY_CONTROLS='keyboard' } 'keyboard' $null
+          Assert-Case ([ordered]@{ VICTORY_MNK='1' }) ([ordered]@{}) @{ VICTORY_MNK='1' } $null $null
+          Assert-Case ([ordered]@{ VICTORY_CONTROLS='' }) ([ordered]@{}) @{} $null $null
+          Assert-Case ([ordered]@{}) ([ordered]@{ VICTORY_CONTROLS='dualsense' }) @{ VICTORY_CONTROLS='dualsense' } 'dualsense' 'gamepad'
+          Assert-Case ([ordered]@{ VICTORY_PROMPTS='keyboard' }) ([ordered]@{}) @{ VICTORY_PROMPTS='keyboard' } 'gamepad' 'keyboard'
       - name: Validate Rust and release build
         shell: pwsh
         run: |

@@ -98,3 +98,9 @@ if (($settings.VICTORY_CONTROLS -in @('gamepad', 'dualsense')) -and $settings.VI
     $settings.VICTORY_PROMPTS = 'gamepad'
 }
 # A held mouse that is not put back in the middle stops at the window's edge, and with it the turning.''')
+
+# The managed Hybrid GUI reads/writes the repository settings file. Preserve
+# that existing contract even if a global VICTORY_HOME points elsewhere.
+replace("scripts/play-foxhound.ps1",
+        '$menuDir = if ($env:VICTORY_HOME) { $homeDir } else { $repo }',
+        '$menuDir = $repo  # Managed Hybrid keeps its saved F1 settings per repository.')
