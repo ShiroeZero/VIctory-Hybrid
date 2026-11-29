@@ -1,5 +1,36 @@
 # CURRENT HANDOVER — 29 November 2026 (WIB)
 
+## Combined validation gate
+- Current integration includes upstream 05a269d, 71add4c9, aec5c860 (adapted), 9e8af3e8, 24308042, 2396eda7, cc3b4655, c9c53541 (descriptor/eviction, retain explicit flat reserve), 3e803d88 (adapted), 041d0ee6 and 225cba4e. Add CI for upstream parallel-copy partition and dirty-range coalescing. Prior branch head 380c938 triggered CI 46208409768; final combined head needs its own CI. Merge conflict resolved by merge parent 0942ba7; no main source overwritten.
+- 9e61270f FG gate requires a newer Streamline movie path; a38716d9 and b02c8334 require newer resource APIs absent here; these are deferred, not integrated. Remaining large upstream changes (including Wave64/face shader translation, shader cache key changes, pool refactors, CPU scheduling, sampled marks and high-slot changes) not ported wholesale. Translator source/cache fingerprint unchanged in this package; avoid forcing cache rebuild or preload. No actual FPS benchmark or guarantee.
+
+
+## Submission optimization integration
+- Applied: 041d0ee6; 225cba4e. Deferred: none. Preserve fence/write ordering; never apply partial interdependent Card::before changes. Runtime unverified.
+
+
+## Upstream integration extension
+- Applied: cc3b4655; c9c53541 descriptor neutral/eviction; c9c53541 eviction threshold (keep explicit flat reserve); 3e803d88 per-channel ambient scrub (adapted). Deferred: 9e61270f: Error: context mismatch: /// part without waiting. The caller at the title's Present passes its own /// `now_ms`; the async w. CI pending. Keep cache/save/profile and explicit overrides. Ambient helper shader is recompiled normally; no bulk preload.
+
+
+## Upstream optimization integration — 29 Nov 2026 WIB
+- Upstream main f9dfb76, release v2026.11.28.03. Candidate retains 05a269d peak reserve and Renderer Recovery. Applied: 71add4c9; 9e8af3e8; 24308042; 2396eda7; aec5c860 (adapted to HashMap queue). Deferred for patch context mismatch: none.
+- Main since previous PR base changed only HANDOVER.md; merge it as second parent, retain both handover histories. Add Windows format/descriptor regression filters. Runtime not verified, no forced preload, cache/save/settings/install untouched. No blanket upstream merge.
+
+## NVIDIA 05a269d selective port — 29 Nov 2026 WIB
+- Source: https://github.com/trustno1-coder/VIctory-NVIDIA/commit/05a269d86306da6f0c68b69d68f57ae2f7539849 . Adopt exact peak formula and atomic high-water mark on top of renderer recovery PR #2. Replaces the Hybrid >=1024 MiB/settle/budget gate; works also for 390 MiB targets. Both admission and eviction census share the same calculation. Existing room_line, texture floor and title buffer reserve unchanged.
+- Preserve explicit VICTORY_CARD_ROOM_FOR_TARGETS_MB flat rule and VICTORY_HYBRID_ADAPT_TARGET_ROOM=0 rollback. Explicit SETTLE_MS=0 retains flat policy as an additional compatibility guard (difference from upstream default). Tests include upstream examples, Hybrid sample and overflow.
+- 390 MiB stable peak -> 195 MiB reserve, 1116 MiB stable peak -> 558 MiB reserve; prior Hybrid only relaxed if >=1024 MiB after settling. These are calculations, not measured FPS. Less startup reserve may expose pressure when targets grow sharply; high-water mark preserves room across scene changes. No shader fingerprint/cache changes, no preload or migration.
+- Prior recovery head 5a2da3a passed CI 46175791540; revalidate combined candidate. Upstream main f9dfb76 includes many other changes (compare reports 384 commits from pinned base); do not blanket merge. Latest upstream release at check remains v2026.11.28.03. No claims about runtime success. Other changes deferred for separate review.
+
+
+## Renderer recovery candidate — 29 Nov 2026 WIB
+- Branch hybrid-renderer-recovery-20261129, based on 0c15a0134eb996525fa9dd34fba9e8100c9f8ec7. No new runtime log supplied; screenshot-only feedback is not proof of an active build or individual bottleneck. Candidate CI and real GPU validation pending.
+- Correctness: direct/fresh/listed descriptor table reads no longer publish readiness or remove texture queue retries after staging deferral or upload refusal. Cached-table readiness invalidated on failed reads; cached retries also promote successfully read texture slots. An incomplete constant table is not memoized; draw refused via existing sentinel, slots retained to normal retirement. Out-of-span fresh table explicitly refused instead of binding unfitted title offsets. This addresses identified state errors, not proof of repaired aquarium or black surfaces.
+- DLSS-only present proxy defaults on (explicit VICTORY_STREAMLINE_PRESENT=0 restores old path); no automatic FG change in gameplay, FSR and FG default paths unchanged. SL v2.14.16 source review: slUpgradeInterface constructs DXGISwapChain with added native reference; Rust adopts proxy base and uses QueryInterface for IDXGISwapChain3, native fallback on failed upgrade/cast. References: https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/source/core/sl.api/sl.cpp and https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/source/core/sl.interposer/dxgi/dxgiSwapchain.cpp. Actual driver behavior and garbage collection not verified; no claim of fixed memory leak. No new SDK files.
+- Submission removes empty/single-item worker-dispatch overhead and exits empty refresh batches early. No dependency, GPU fence or write-watch changes. Tests cover table retry truth table and Streamline switch policy; not hardware tests. Keep prior build and existing cache; no translator or shader cache fingerprint change, no forced preload. High-slot bindless remapping, Wave64 lowering, lighting correctness, structural submission cost and measured FPS/pacing remain open. Do not claim comprehensive fix.
+
+
 ## Selective NVIDIA update checkpoint — 29 Nov 2026 WIB
 - Upstream 05a269d86306da6f0c68b69d68f57ae2f7539849 peak-based target reservation ported into existing [recovery PR #2](https://github.com/ShiroeZero/VIctory-Hybrid/pull/2), head a6427639c314625801f63cdcaa080f6a0d3a12e2. Previous recovery CI 46175791540 passed, combined candidate CI not yet listed. Main remains prior stable functional build until full combined validation. Upstream latest release v2026.11.28.03 at check; upstream main f9dfb76 contains broader changes not merged blindly. Existing cache/save/settings/install paths unchanged; no preload or launcher release bump. Actual GPU FPS/rendering still unverified. Port preserves flat reserve override, Hybrid opt-out and explicit SETTLE_MS=0 behavior.
 
