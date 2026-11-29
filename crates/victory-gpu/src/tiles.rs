@@ -378,7 +378,9 @@ impl Tiled {
         }
     }
 
-    /// [`Tiled::uploaded`] on a queue and a device.
+    /// [`Tiled::uploaded`] on a queue and a device. `reuse` permits held
+    /// levels to use already allocated free tiles even when `room` is false.
+    /// The strict policy is retained for the existing GPU regression tests.
     pub(crate) fn uploaded_on(
         &self,
         queue: &ID3D12CommandQueue,
@@ -1433,6 +1435,19 @@ void look() {
         rig.check("the last upload, with room");
         assert!(!waiting && tiled.whole());
         read_as_given(rig, "everything given");
+
+        // Runtime recovery may reuse the backing of an existing heap even
+        // when the normal room gate is closed; it must never grow the pool.
+        let (other, retry) = rig.reserved(&desc);
+        assert!(reusable_tiles(), "the small test texture leaves free tiles");
+        let heap_bytes = STATS[3].load(Ordering::Relaxed);
+        let tail = from_level(u32::from(LEVELS) - 1);
+        let (changed, waiting) = retry.uploaded_on(&rig.queue, &rig.device, &other, tail, false, true);
+        assert!(changed && !waiting, "the smallest held mip can reuse backing");
+        assert_eq!(STATS[3].load(Ordering::Relaxed), heap_bytes, "retry must not grow the tile pool");
+        let read = rig.round_trip(&other, &layout, Some(&upload));
+        let last = usize::from(LEVELS) - 1;
+        assert!(all(&read[last], last as u8 + 1), "reused mip must contain its own uploaded bytes");
     }
 
     fn a_claim_given_up_is_made_again(rig: &mut Rig) {
