@@ -12,49 +12,44 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check source
-        if: ${{ hashFiles('Cargo.toml') != '' }}
-        run: cargo check --release --locked -p victory
-      - name: Upload bucket unit test
-        if: ${{ hashFiles('Cargo.toml') != '' }}
-        run: cargo test --locked -p victory-gpu --lib hybrid_upload_bucket_rounding
-
-      - name: Texture state regression tests
-        if: ${{ hashFiles('Cargo.toml') != '' }}
-        run: cargo test --locked -p victory-gpu --lib hybrid_texture_tests
-      - name: Prelude upload regression tests
-        if: ${{ hashFiles('Cargo.toml') != '' }}
-        run: cargo test --locked -p victory-gpu --lib prelude_upload_tests
-
-      - name: Descriptor queue fairness tests
-        run: cargo test --locked -p victory-gpu --lib hybrid_queue_tests
-      - name: Ambient helper shader compilation
-        run: cargo test --locked -p victory-gpu --lib hybrid_ambient_shaders_compile
-      - name: Ambient feedback regression
-        run: cargo test --locked -p victory-gpu --lib once_is_one_bounce_of_the_titles_light
-      - name: Memory pressure regression
-        run: cargo test --locked -p victory-gpu --lib residency::tests
-
-      - name: Table retry policy regression
-        run: cargo test --locked -p victory-gpu --lib hybrid_table_readiness_retries_after_pressure
-      - name: Streamline presentation policy regression
-        run: cargo test --locked -p victory-gpu --lib hybrid_streamline_present_policy
-
-      - name: Texture format regression suite
-        run: cargo test --locked -p victory-formats --lib texture
-      - name: Adjacent texture spans regression
-        run: cargo test --locked -p victory-gpu --lib small_neighbours_stay
-      - name: Empty texture spans regression
-        run: cargo test --locked -p victory-gpu --lib views_of_no_memory_take_no_place
-
-      - name: Parallel submission copy partition regression
-        run: cargo test --locked -p victory-gpu --lib pack_copy_tasks_splits_large_and_groups_small
-      - name: Dirty range coalescing regression
-        run: cargo test --locked -p victory-gpu --lib push_dirty_runs_coalesces_adjacent_and_overlapping_ranges
-
-      - name: Immediate descriptor mark scope regression
-        run: cargo test --locked -p victory-gpu --lib immediate_heap_mark_scope_restores_outer_mark
-      - name: Descriptor round ordering regressions
-        run: cargo test --locked -p victory-gpu --lib heap_marks::tests
-      - name: Refresh worker scratch reuse regression
-        run: cargo test --locked -p victory-gpu --lib hybrid_refresh_batch_reuse_visits_each_item_once
+      - name: Verify launcher syntax and controller policy
+        shell: pwsh
+        run: |
+          $tokens = $null; $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/play-foxhound.ps1).Path, [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) { $errors | Out-String | Write-Host; throw 'PowerShell syntax error' }
+          $script = Get-Content scripts/play-foxhound.ps1 -Raw
+          $begin = $script.IndexOf('# Hybrid defaults to controller prompts;')
+          $end = $script.IndexOf('# A held mouse', $begin)
+          if ($begin -lt 0 -or $end -lt $begin) { throw 'Missing controller policy' }
+          $policy = [scriptblock]::Create($script.Substring($begin, $end - $begin))
+          function Assert-Case($menu, $moreSettings, $settings, $controls, $prompts) {
+            . $policy
+            if ($settings.VICTORY_CONTROLS -ne $controls -or $settings.VICTORY_PROMPTS -ne $prompts) { throw 'Unexpected controller policy' }
+          }
+          Assert-Case ([ordered]@{}) ([ordered]@{}) @{} 'gamepad' 'gamepad'
+          Assert-Case ([ordered]@{ VICTORY_CONTROLS='keyboard' }) ([ordered]@{}) @{ VICTORY_CONTROLS='keyboard' } 'keyboard' $null
+          Assert-Case ([ordered]@{ VICTORY_MNK='1' }) ([ordered]@{}) @{ VICTORY_MNK='1' } $null $null
+          Assert-Case ([ordered]@{ VICTORY_CONTROLS='' }) ([ordered]@{}) @{} $null $null
+          Assert-Case ([ordered]@{}) ([ordered]@{ VICTORY_CONTROLS='dualsense' }) @{ VICTORY_CONTROLS='dualsense' } 'dualsense' 'gamepad'
+          Assert-Case ([ordered]@{ VICTORY_PROMPTS='keyboard' }) ([ordered]@{}) @{ VICTORY_PROMPTS='keyboard' } 'gamepad' 'keyboard'
+      - name: Check source and release build
+        shell: pwsh
+        run: |
+          cargo check --release --locked -p victory
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo check failed' }
+          cargo build --release --locked -p victory
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo build failed' }
+      - name: Named regressions (reject zero tests)
+        shell: pwsh
+        run: |
+          foreach ($filter in @('hybrid_upload_bucket_rounding','wide_each_scoped_visits_every_index_once_and_handles_nesting','pack_copy_tasks_splits_large_and_groups_small','heap_marks::tests','residency::tests')) {
+            $result = cargo test --locked -p victory-gpu --lib $filter 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            Write-Host $result
+            if ($code -ne 0 -or $result -notmatch 'test result: ok\. [1-9][0-9]* passed') { throw "Failed or missing test: $filter" }
+          }
+          $result = cargo test --locked -p victory-formats --lib texture 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $result
+          if ($code -ne 0 -or $result -notmatch 'test result: ok\. [1-9][0-9]* passed') { throw 'Texture tests failed or missing' }

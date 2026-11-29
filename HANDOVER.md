@@ -1,3 +1,15 @@
+# NVIDIA-based Hybrid candidate — 29 November 2026
+
+## Validated NVIDIA integration checkpoint — 29 November 2026 WIB
+- Candidate e07041f19f0c7bf62cddc5429594b33089340c17 passed release build, named Rust tests, controller overrides and publication in [CI 46263027266](https://github.com/ShiroeZero/VIctory-Hybrid/actions/runs/46263027266). Replace obsolete old-baseline CI filters with real current tests, rejecting zero-test success. Retain main until PR validation. No gameplay benchmark; no source from unavailable CHECK6960 repo.
+- Recommend DLSS Quality, Series S, FG 2x, RT off, reflection/water/Thin on, baseline. Native CPU build and warm-used pipeline workflow belong to VIC-GUI; do not alter runtime budgets, force model K, force preload, or replay old texture/CPU changes without reviewing current upstream paths.
+
+Engine foundation: official NVIDIA v2026.11.29.01, 829188e969ffd2907e5867c5d9aca29bd91cb1b6.
+Upstream rendering, shaders, descriptor handling, scheduling, memory trimming, FG and F1/F2/F3 are retained rather than overwritten by older Hybrid source.
+Hybrid-only opt-ins: compact upload bucket, shared special-window lookups, and bounded retirement-drop worker (all off by default). Old custom rendering/Streamline/heap-mark patches not blindly replayed; upstream includes newer overlapping paths. Existing GPU performance not measured.
+Controller prompts default to gamepad in the Hybrid PowerShell launcher unless explicitly overridden by F1 or -More; MNK remains supported. Existing user settings, save data, SDK and cache paths not modified. Shader cache compatibility is determined by the engine; no forced preload or clear.
+Source candidate validated separately before publication; no automatic main merge. Previous Hybrid remains recoverable through the first parent. Recommend Series S, DLSS Quality, FG 2x, RT off, Thin on, water and reflections on for a matched comparison.
+
 # CURRENT HANDOVER — 29 November 2026 (WIB)
 
 ## Validated CPU submission recovery — 29 Nov 2026 WIB
