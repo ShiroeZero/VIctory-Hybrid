@@ -115,6 +115,55 @@ pub(crate) fn admit(figures: Option<Figures>, floors: Floors, running: usize, ex
     if verdict == Verdict::Allow && just_failed && running > 0 { Verdict::Throttle } else { verdict }
 }
 
+// Keep the upstream admission policy available for controlled A/B comparisons.
+pub(crate) fn adaptive_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_HYBRID_ADAPTIVE_COMPILE").is_none_or(|v| v != "0"))
+}
+
+// A driver allocation failure can precede the next pressure sample.
+static OOM_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn note_driver_oom() {
+    OOM_UNTIL.fetch_max(crate::host::now_ms().saturating_add(5_000), Ordering::Relaxed);
+}
+
+fn driver_oom_recent() -> bool {
+    crate::host::now_ms() < OOM_UNTIL.load(Ordering::Relaxed)
+}
+
+/// Budget for the next compile as well as the ones already in flight. On
+/// <=32 GiB hosts the process-wide samples are too noisy to assume a new
+/// shader will only cost 256 MiB. Limit concurrent compiler entries, not
+/// the number of pipeline workers (screen/request prioritization stays).
+fn adaptive_admit(figures: Option<Figures>, floors: Floors, running: usize, expected: u64, just_failed: bool, pressured: bool) -> Verdict {
+    let Some(f) = figures else {
+        return if running > 0 && (just_failed || pressured) { Verdict::Throttle } else { admit(None, floors, running, expected, just_failed) };
+    };
+    let limited = f.physical <= 32 << 30;
+    let cost = if limited || pressured || just_failed { expected.max(FIRST_GUESS) } else { expected };
+    let reserve = (running as u64).saturating_add(1).saturating_mul(cost);
+    // Commit is a hard floor, including for the first compile.
+    if floors.commit > 0 && f.free_commit.saturating_sub(reserve) < floors.commit {
+        return Verdict::Commit;
+    }
+    let cap = if just_failed { 1 }
+        else if limited {
+            if f.free_physical < 3 << 30 { 1 }
+            else if pressured || f.free_physical < 6 << 30 { 2 }
+            else { 4 }
+        } else if pressured { 2 } else { usize::MAX };
+    if running >= cap { return Verdict::Throttle; }
+    if running == 0 {
+        // A soft physical floor must never stop the last worker.
+        return Verdict::Allow;
+    }
+    if floors.physical > 0 && f.free_physical.saturating_sub(reserve) < floors.physical {
+        return Verdict::Throttle;
+    }
+    Verdict::Allow
+}
+
 /// One compile in progress.
 struct Running {
     id: u64,
@@ -154,8 +203,12 @@ impl State {
         private: u64,
         gated: bool,
         just_failed: bool,
+        adaptive: bool,
+        pressured: bool,
     ) -> (Verdict, u64) {
-        let mut verdict = if gated {
+        let mut verdict = if gated && adaptive {
+            adaptive_admit(figures, floors, self.running.len(), self.estimator.expected(), just_failed, pressured)
+        } else if gated {
             admit(figures, floors, self.running.len(), self.estimator.expected(), just_failed)
         } else {
             Verdict::Allow
@@ -249,7 +302,8 @@ pub(crate) fn begin(name: &str) -> Option<Permit> {
     loop {
         let figures = crate::memguard::figures_now();
         let private = process_memory().private;
-        let (verdict, id) = state.try_start(name, figures, floors, private, gated, crate::residency::upload_refused());
+        let adaptive = adaptive_on();
+        let (verdict, id) = state.try_start(name, figures, floors, private, gated, crate::residency::upload_refused() || (adaptive && driver_oom_recent()), adaptive, crate::residency::pressured());
         if verdict == Verdict::Allow {
             if waited {
                 state.waited += 1;
@@ -266,7 +320,7 @@ pub(crate) fn begin(name: &str) -> Option<Permit> {
         // waiting on) does not wait past its patience under the soft floor
         // either: its compile is put off and made again later instead of
         // holding that thread.
-        let impatient = !worker && began.elapsed() >= patience;
+        let impatient = (!worker || adaptive) && began.elapsed() >= patience;
         if (verdict.refuses() && (state.running.is_empty() || began.elapsed() >= patience)) || impatient {
             if waited {
                 state.waited += 1;
@@ -379,7 +433,22 @@ mod tests {
     }
 
     fn start(s: &mut State, name: &str, f: Option<Figures>, private: u64) -> Verdict {
-        s.try_start(name, f, floors(), private, true, false).0
+        s.try_start(name, f, floors(), private, true, false, false, false).0
+    }
+
+    #[test]
+    fn hybrid_adaptive_admission_matches_low_ram_log_and_recovers() {
+        let low = figures(2390 * MB, 12457 * MB);
+        assert_eq!(adaptive_admit(low, floors(), 0, LEAST, false, true), Verdict::Allow);
+        assert_eq!(adaptive_admit(low, floors(), 1, LEAST, false, true), Verdict::Throttle);
+        let recovered = figures(8 * GB, 24 * GB);
+        assert_eq!(adaptive_admit(recovered, floors(), 3, LEAST, false, false), Verdict::Allow);
+        assert_eq!(adaptive_admit(recovered, floors(), 4, LEAST, false, false), Verdict::Throttle);
+        assert_eq!(adaptive_admit(recovered, floors(), 1, LEAST, true, false), Verdict::Throttle);
+        assert_eq!(adaptive_admit(figures(8 * GB, 5 * GB - 1), floors(), 0, LEAST, false, false), Verdict::Commit);
+        assert_eq!(adaptive_admit(figures(GB / 2, 12 * GB), floors(), 0, LEAST, false, true), Verdict::Allow);
+        assert_eq!(adaptive_admit(figures(8 * GB, 9 * GB), floors(), 1, 3 * GB, false, false), Verdict::Commit);
+        assert_eq!(adaptive_admit(None, floors(), 1, LEAST, true, false), Verdict::Throttle);
     }
 
     #[test]
@@ -455,10 +524,10 @@ mod tests {
         assert_eq!(admit(f, floors(), 1, GB, false), Verdict::Allow);
         // The state does the same: the first starts, the second is not let.
         let mut s = State::default();
-        assert_eq!(s.try_start("a", f, floors(), 0, true, true).0, Verdict::Allow);
-        assert_eq!(s.try_start("b", f, floors(), 0, true, true).0, Verdict::Throttle);
+        assert_eq!(s.try_start("a", f, floors(), 0, true, true, false, false).0, Verdict::Allow);
+        assert_eq!(s.try_start("b", f, floors(), 0, true, true, false, false).0, Verdict::Throttle);
         // Off: it makes no difference.
-        assert_eq!(s.try_start("c", f, floors(), 0, false, true).0, Verdict::Allow);
+        assert_eq!(s.try_start("c", f, floors(), 0, false, true, false, false).0, Verdict::Allow);
     }
 
     #[test]
@@ -490,7 +559,7 @@ mod tests {
         // Off: everything goes ahead.
         let mut off = State::default();
         for _ in 0..20 {
-            assert_eq!(off.try_start("p", figures(GB, GB), floors(), 0, false, false).0, Verdict::Allow);
+            assert_eq!(off.try_start("p", figures(GB, GB), floors(), 0, false, false, false, false).0, Verdict::Allow);
         }
     }
 

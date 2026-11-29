@@ -887,6 +887,11 @@ pub(crate) fn pipeline(
         }
         Err(e) => e,
     };
+    // An out-of-memory cache load is not a cache miss: do not immediately
+    // add a new driver compile. The caller classifies it on a live device.
+    if crate::compilemem::adaptive_on() && refused.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
+        return Err(refused);
+    }
     // Compiled outside any lock: compiles take up to seconds.
     let pso = {
         let Some(_permit) = crate::compilemem::begin(name) else {
