@@ -148,6 +148,16 @@ pub(crate) fn refuse_compile(what: &str, verdict: Verdict, figures: Option<Figur
     DEFERRED.set(true);
 }
 
+/// A real driver OOM, not a shader capability failure. Retry on demand.
+pub(crate) fn defer_driver_oom(what: &str) {
+    static OOMS: AtomicU64 = AtomicU64::new(0);
+    let n = OOMS.fetch_add(1, Ordering::Relaxed) + 1;
+    if n == 1 || n.is_power_of_two() {
+        tracing::warn!(what, so_far = n, "hybrid: driver pipeline allocation failed; retrying after memory cooldown");
+    }
+    DEFERRED.set(true);
+}
+
 /// Whether a compile on this thread was refused by the guard since the last
 /// call. A pipeline whose compile was refused so is not refused for good: it
 /// is made again later (`pipeline::make`).

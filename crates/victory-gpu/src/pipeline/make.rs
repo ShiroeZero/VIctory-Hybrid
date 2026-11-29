@@ -76,6 +76,7 @@ pub(crate) struct Pending {
     /// Until when (`crate::host::now_ms`) a compile put off for the PC's low
     /// memory is not tried again.
     retry_at: AtomicU64,
+    memory_retries: AtomicU32,
     /// The first frame whose draw of this pass over the screen was dropped
     /// after the whole wait (`u64::MAX`: none, or already drawn since).
     screen_dropped: AtomicU64,
@@ -375,6 +376,7 @@ impl Pending {
             waiters: AtomicU32::new(0),
             building: Mutex::new(()),
             retry_at: AtomicU64::new(0),
+            memory_retries: AtomicU32::new(0),
         }
     }
 
@@ -427,6 +429,20 @@ impl Pending {
 /// is tried again.
 const RETRY_AFTER_MS: u64 = 1000;
 
+fn memory_retry_delay(previous: u32, adaptive: bool) -> u64 {
+    if adaptive { RETRY_AFTER_MS << previous.min(3) } else { RETRY_AFTER_MS }
+}
+
+#[cfg(test)]
+#[test]
+fn hybrid_memory_retry_delay_is_bounded() {
+    assert_eq!(memory_retry_delay(0, true), 1000);
+    assert_eq!(memory_retry_delay(1, true), 2000);
+    assert_eq!(memory_retry_delay(2, true), 4000);
+    assert_eq!(memory_retry_delay(u32::MAX, true), 8000);
+    assert_eq!(memory_retry_delay(8, false), 1000);
+}
+
 /// Records what a build gave in `slot`, once: true if it was recorded. A build
 /// that gave nothing because the memory guard put off its compile (`deferred`)
 /// is not recorded: the pipeline is not refused, only not made yet, and the
@@ -451,14 +467,16 @@ impl Pending {
     fn defer(&self) {
         static SAID: AtomicU64 = AtomicU64::new(0);
         let n = SAID.fetch_add(1, Ordering::Relaxed) + 1;
+        let previous = self.memory_retries.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_add(1))).unwrap_or(0);
+        let retry_ms = memory_retry_delay(previous, crate::compilemem::adaptive_on());
         if n == 1 || n.is_power_of_two() {
             tracing::warn!(
                 shaders = ?self.shaders,
                 so_far = n,
-                "host pipeline not made: the PC is short of memory (memory guard); it is tried again {RETRY_AFTER_MS} ms later, its draws are dropped until then"
+                "host pipeline not made: the PC is short of memory (memory guard); it is tried again {retry_ms} ms later, its draws are dropped until then"
             );
         }
-        self.retry_at.store(crate::host::now_ms() + RETRY_AFTER_MS, Ordering::Relaxed);
+        self.retry_at.store(crate::host::now_ms().saturating_add(retry_ms), Ordering::Relaxed);
         self.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
     }
 }

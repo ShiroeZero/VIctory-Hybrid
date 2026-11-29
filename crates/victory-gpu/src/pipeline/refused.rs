@@ -216,6 +216,20 @@ fn key(shaders: &[std::sync::Arc<Shader>]) -> String {
     shaders.iter().map(|s| s.hash.as_str()).collect::<Vec<_>>().join("+")
 }
 
+fn retryable_memory_failure(hr: u32, host_present: bool, removed: bool) -> bool {
+    hr == windows::Win32::Foundation::E_OUTOFMEMORY.0 as u32 && host_present && !removed
+}
+
+#[cfg(test)]
+#[test]
+fn hybrid_driver_oom_is_retryable_only_on_live_device() {
+    assert!(retryable_memory_failure(0x8007000e, true, false));
+    assert!(!retryable_memory_failure(0x8007000e, true, true));
+    assert!(!retryable_memory_failure(0x8007000e, false, false));
+    assert!(!retryable_memory_failure(0x80070057, true, false));
+    assert!(!retryable_memory_failure(0x887a0005, true, false));
+}
+
 /// Logs a pipeline the host refused, once per key, and counts it by reason.
 /// `stage` is the part that refused it (compute, graphics, mesh, stream,
 /// root signature).
@@ -225,6 +239,8 @@ pub(crate) fn failed(
     error: &windows::core::Error,
     code: &[&[u8]],
 ) {
+    // A synthetic admission refusal is already logged by the memory guard.
+    if crate::memguard::deferred() { return; }
     let key = key(shaders);
     let hr = error.code().0 as u32;
     let host = crate::host::host();
@@ -232,6 +248,12 @@ pub(crate) fn failed(
         // SAFETY: a plain query of the device.
         .and_then(|h| unsafe { h.device.GetDeviceRemovedReason() }.err())
         .map(|e| e.code().0 as u32);
+    if crate::compilemem::adaptive_on() && retryable_memory_failure(hr, host.is_some(), removed.is_some()) {
+        crate::residency::allocation_error(error);
+        crate::compilemem::note_driver_oom();
+        crate::memguard::defer_driver_oom(&key);
+        return;
+    }
     let messages = host.and_then(|h| h.log_messages());
     let lacks = lacks(code);
     let reason = if !lacks.is_empty() {
@@ -284,10 +306,13 @@ pub(crate) fn retry(
     code: &[&[u8]],
     create: impl FnOnce() -> windows::core::Result<ID3D12PipelineState>,
 ) -> Option<ID3D12PipelineState> {
-    if !retry_on() || !lacks(code).is_empty() {
+    if crate::memguard::deferred() || !retry_on() || !lacks(code).is_empty() {
         return None;
     }
+    let name = key(shaders);
+    let _permit = crate::compilemem::begin(&name)?;
     let made = create();
+    if let Err(e) = &made { failed("diagnostic retry", shaders, e, code); }
     retried(shaders, &made);
     made.ok()
 }
