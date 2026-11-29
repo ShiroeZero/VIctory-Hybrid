@@ -50,7 +50,9 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
     let pressure = crate::residency::pressured();
     let host_low = crate::residency::host_room_low();
     let limit = if host_low { SPARE } else { spares(memory, crate::host::keep_freed() && !pressure) };
-    let texture_limit = texture_spares(memory, limit, spare_scale().then(ahead));
+    let texture_limit = if crate::resource::hybrid_vram_guard_on() && memory.is_some_and(|[budget, used, ..]| budget != 0 && budget <= (12 << 30) && used >= budget) {
+        0 // release only empty, rested blocks; the pool's lifetime rules still apply
+    } else { texture_spares(memory, limit, spare_scale().then(ahead)) };
     SPARES.store(texture_limit, Ordering::Relaxed);
     let critical = crate::residency::critical_commit();
     let (staging_limit, buffers_limit) = host_spares(limit, pressure, host_low, critical);
@@ -1187,7 +1189,8 @@ pub(crate) unsafe fn texture(
     };
     let (pool, _) = pool_for(info.Alignment.max(1), small_apart());
     #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
-    let (piece, heap, again) = take_from(pool, info.SizeInBytes, info.Alignment.max(1), Ripe::now, || {
+    let (piece, heap, again) = take_from_with_growth(pool, info.SizeInBytes, info.Alignment.max(1), Ripe::now, || {
+        if !crate::resource::hybrid_texture_growth_allowed(BLOCK) { return BlockGrowth::Deferred; }
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: BLOCK,
             Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
@@ -1204,9 +1207,9 @@ pub(crate) unsafe fn texture(
             && let Err(e) = crate::host::resident_soon(device, h, true)
         {
             tracing::warn!(error = %e, "a block of texture memory is not resident");
-            return None;
+            return BlockGrowth::Attempted(None);
         }
-        heap
+        BlockGrowth::Attempted(heap)
     })?;
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: the piece is no one else's; the heap lives while a piece of
