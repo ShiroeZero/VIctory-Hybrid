@@ -161,8 +161,13 @@ fn submit_cut(this: This, lists: &[This]) {
         // Sent to the card and not waited for: their host sides are taken
         // from the title's lists (which it may reset before they have run)
         // and come back, with their tables' slots, when they are settled.
+        // The direct cut path does not pass through the async queue's
+        // mark_now. Start the same heap round before detaching the lists.
+        let mark = crate::heap_marks::immediate_mark();
         let (taken, order) = crate::list::detach(&lists[..first]);
-        crate::host::two_queues::for_title(Some(queue(this).kind), 0, || host.execute_late(taken, order));
+        crate::heap_marks::with_mark(mark, || {
+            crate::host::two_queues::for_title(Some(queue(this).kind), 0, || host.execute_late(taken, order));
+        });
     } else if first > 0 {
         let now: Vec<_> = lists[..first]
             .iter()
@@ -389,7 +394,12 @@ pub(crate) fn release_held(all: bool) {
                         {
                             // Not waited for: the host keeps the lists
                             // until they are settled.
-                            crate::host::two_queues::for_title(kind_of(q), 0, || host.execute_late(lists, order));
+                            // Only after the queue's real waits have been met.
+                            // Forced presents keep the existing fresh-round path.
+                            let mark = if all { 0 } else { crate::heap_marks::immediate_mark() };
+                            crate::heap_marks::with_mark(mark, || {
+                                crate::host::two_queues::for_title(kind_of(q), 0, || host.execute_late(lists, order));
+                            });
                         } else {
                             let ran = {
                                 let runs: Vec<&crate::host::HostList> =

@@ -51,3 +51,10 @@ jobs:
         run: cargo test --locked -p victory-gpu --lib pack_copy_tasks_splits_large_and_groups_small
       - name: Dirty range coalescing regression
         run: cargo test --locked -p victory-gpu --lib push_dirty_runs_coalesces_adjacent_and_overlapping_ranges
+
+      - name: Immediate descriptor mark scope regression
+        run: cargo test --locked -p victory-gpu --lib immediate_heap_mark_scope_restores_outer_mark
+      - name: Descriptor round ordering regressions
+        run: cargo test --locked -p victory-gpu --lib heap_marks::tests
+      - name: Refresh worker scratch reuse regression
+        run: cargo test --locked -p victory-gpu --lib hybrid_refresh_batch_reuse_visits_each_item_once

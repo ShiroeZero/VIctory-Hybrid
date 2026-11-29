@@ -326,6 +326,11 @@ const AHEAD_MAX: usize = (1 << 30) / PAGE;
 /// 456 ms, in run 14). Ranges that are not write-watched, or lie alone, are
 /// left to `writes`.
 pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
+    // The submission's already-kept asking makes this optional look-ahead
+    // redundant. Avoid allocating/sorting ranges in that common case.
+    // The later check remains; if a kept asking ends, writes() still asks
+    // for any range the journal does not cover.
+    if ranges.len() < 2 || journal().kept { return; }
     let mut pieces: Vec<(usize, usize)> = ranges
         .iter()
         // Not view memory known by its bits: the kernel would refuse the
