@@ -1887,6 +1887,54 @@ pub(crate) fn wide_each(n: usize, work: impl Fn(usize) + Send + Sync + 'static) 
     wide(jobs);
 }
 
+/// Like wide_each, but preserve the caller's allocation when the work is
+/// finished. Small adjacent jobs can share one claim; all items are still
+/// processed exactly once and the caller gets an empty scratch vector back.
+pub(crate) fn wide_each_reuse<T: Send + Sync + 'static>(
+    mut items: Vec<T>,
+    grain: usize,
+    work: impl Fn(&T) + Send + Sync + 'static,
+) -> Vec<T> {
+    if items.len() <= 1 {
+        for item in &items { work(item); }
+        items.clear();
+        return items;
+    }
+    let grain = grain.max(1);
+    let items = Arc::new(items);
+    let count = items.len().div_ceil(grain);
+    let shared = items.clone();
+    wide_each(count, move |i| {
+        let start = i * grain;
+        let end = start.saturating_add(grain).min(shared.len());
+        for item in &shared[start..end] { work(item); }
+    });
+    // wide_each joins the jobs; if any worker still holds a reference,
+    // simply drop our reference instead of waiting or retaining data.
+    let mut items = Arc::try_unwrap(items).unwrap_or_else(|_| Vec::new());
+    items.clear();
+    items
+}
+
+#[cfg(test)]
+#[test]
+fn hybrid_refresh_batch_reuse_visits_each_item_once() {
+    for n in [0usize, 1, 3, 17, 257, 1025] {
+        for grain in [0usize, 1, 4, 16] {
+            let seen = Arc::new((0..n).map(|_| std::sync::atomic::AtomicUsize::new(0)).collect::<Vec<_>>());
+            let counted = seen.clone();
+            let mut items = Vec::with_capacity(n + 8);
+            items.extend(0..n);
+            let result = wide_each_reuse(items, grain, move |i| {
+                counted[*i].fetch_add(1, Ordering::Relaxed);
+            });
+            assert!(result.is_empty());
+            assert!(seen.iter().all(|n| n.load(Ordering::Relaxed) == 1));
+            if n <= 1 { assert!(result.capacity() >= n + 8); }
+        }
+    }
+}
+
 /// About this many bytes to a piece of work for [`wide`].
 const WIDE_JOB: usize = 1 << 20;
 

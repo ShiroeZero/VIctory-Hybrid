@@ -57,6 +57,25 @@ pub(crate) fn set_mark(mark: u64) {
     MARK.set(mark);
 }
 
+/// Scope an early mark to one immediate submission on the calling thread.
+/// Keep the queue's wait/flight handling intact, and restore any outer mark
+/// even on unwind. 0 uses the existing synchronous/late fallback.
+pub(crate) fn with_mark<T>(mark: u64, work: impl FnOnce() -> T) -> T {
+    struct Restore(u64);
+    impl Drop for Restore {
+        fn drop(&mut self) { MARK.set(self.0); }
+    }
+    let _restore = Restore(MARK.replace(mark));
+    work()
+}
+
+/// Ask for a round after the immediate queue's writes, while list detachment
+/// or submission preparation is still ahead. This does not enable async submit.
+#[cfg(windows)]
+pub(crate) fn immediate_mark() -> u64 {
+    if on() { crate::descriptor::round_after_now() } else { 0 }
+}
+
 /// The round every submission prepared from now on needs at least: one that
 /// began after a step of a submission being prepared wrote, or may have
 /// written, title memory of a heap of descriptors ([`prep_wrote`]).
@@ -144,6 +163,21 @@ mod tests {
         assert_eq!(round_after(4, 2), (4, false));
         // Everything done: ask anew.
         assert_eq!(round_after(7, 7), (8, true));
+    }
+
+    #[test]
+    fn immediate_heap_mark_scope_restores_outer_mark() {
+        set_mark(17);
+        with_mark(24, || {
+            assert_eq!(MARK.get(), 24);
+            with_mark(0, || assert_eq!(MARK.get(), 0));
+            assert_eq!(MARK.get(), 24);
+        });
+        assert_eq!(MARK.get(), 17);
+        let result = std::panic::catch_unwind(|| with_mark(33, || panic!("scope test")));
+        assert!(result.is_err());
+        assert_eq!(MARK.get(), 17);
+        set_mark(0);
     }
 
     /// A simulation of the rounds' thread: whatever the times of asking,
