@@ -1,5 +1,9 @@
 # CURRENT HANDOVER — 29 November 2026 (WIB)
 
+## Upstream optimization integration — 29 Nov 2026 WIB
+- Upstream main f9dfb76, release v2026.11.28.03. Candidate retains 05a269d peak reserve and Renderer Recovery. Applied: 71add4c9; 9e8af3e8; 24308042; 2396eda7; aec5c860 (adapted to HashMap queue). Deferred for patch context mismatch: none.
+- Main since previous PR base changed only HANDOVER.md; merge it as second parent, retain both handover histories. Add Windows format/descriptor regression filters. Runtime not verified, no forced preload, cache/save/settings/install untouched. No blanket upstream merge.
+
 ## NVIDIA 05a269d selective port — 29 Nov 2026 WIB
 - Source: https://github.com/trustno1-coder/VIctory-NVIDIA/commit/05a269d86306da6f0c68b69d68f57ae2f7539849 . Adopt exact peak formula and atomic high-water mark on top of renderer recovery PR #2. Replaces the Hybrid >=1024 MiB/settle/budget gate; works also for 390 MiB targets. Both admission and eviction census share the same calculation. Existing room_line, texture floor and title buffer reserve unchanged.
 - Preserve explicit VICTORY_CARD_ROOM_FOR_TARGETS_MB flat rule and VICTORY_HYBRID_ADAPT_TARGET_ROOM=0 rollback. Explicit SETTLE_MS=0 retains flat policy as an additional compatibility guard (difference from upstream default). Tests include upstream examples, Hybrid sample and overflow.
@@ -12,6 +16,14 @@
 - Correctness: direct/fresh/listed descriptor table reads no longer publish readiness or remove texture queue retries after staging deferral or upload refusal. Cached-table readiness invalidated on failed reads; cached retries also promote successfully read texture slots. An incomplete constant table is not memoized; draw refused via existing sentinel, slots retained to normal retirement. Out-of-span fresh table explicitly refused instead of binding unfitted title offsets. This addresses identified state errors, not proof of repaired aquarium or black surfaces.
 - DLSS-only present proxy defaults on (explicit VICTORY_STREAMLINE_PRESENT=0 restores old path); no automatic FG change in gameplay, FSR and FG default paths unchanged. SL v2.14.16 source review: slUpgradeInterface constructs DXGISwapChain with added native reference; Rust adopts proxy base and uses QueryInterface for IDXGISwapChain3, native fallback on failed upgrade/cast. References: https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/source/core/sl.api/sl.cpp and https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/source/core/sl.interposer/dxgi/dxgiSwapchain.cpp. Actual driver behavior and garbage collection not verified; no claim of fixed memory leak. No new SDK files.
 - Submission removes empty/single-item worker-dispatch overhead and exits empty refresh batches early. No dependency, GPU fence or write-watch changes. Tests cover table retry truth table and Streamline switch policy; not hardware tests. Keep prior build and existing cache; no translator or shader cache fingerprint change, no forced preload. High-slot bindless remapping, Wave64 lowering, lighting correctness, structural submission cost and measured FPS/pacing remain open. Do not claim comprehensive fix.
+
+
+## Selective NVIDIA update checkpoint — 29 Nov 2026 WIB
+- Upstream 05a269d86306da6f0c68b69d68f57ae2f7539849 peak-based target reservation ported into existing [recovery PR #2](https://github.com/ShiroeZero/VIctory-Hybrid/pull/2), head a6427639c314625801f63cdcaa080f6a0d3a12e2. Previous recovery CI 46175791540 passed, combined candidate CI not yet listed. Main remains prior stable functional build until full combined validation. Upstream latest release v2026.11.28.03 at check; upstream main f9dfb76 contains broader changes not merged blindly. Existing cache/save/settings/install paths unchanged; no preload or launcher release bump. Actual GPU FPS/rendering still unverified. Port preserves flat reserve override, Hybrid opt-out and explicit SETTLE_MS=0 behavior.
+
+
+## Recovery package follow-up — 29 Nov 2026 WIB
+- User asks to continue integrated fixes rather than request repeated manual tests. [PR #2](https://github.com/ShiroeZero/VIctory-Hybrid/pull/2), head 5a2da3abd4fdef5de0e28ef99fdc30c58a301f0d, candidate branch hybrid-renderer-recovery-20261129. See candidate handover for changes to descriptor retry/constant table validity, Streamline DLSS present proxy and submission dispatch. CI pending; keep previous main functional merge 3d03adf until green. No new log or hardware proof; do not claim all rendering or FPS issues fixed. No cache, save, preload, settings or install changes. Explicit Streamline opt-out VICTORY_STREAMLINE_PRESENT=0. High-slot mapping, Wave64 translation and lighting remain open.
 
 
 ## Runtime feedback — 29 November 2026, 01:19–01:21 WIB

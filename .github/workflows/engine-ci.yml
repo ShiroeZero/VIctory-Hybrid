@@ -39,3 +39,10 @@ jobs:
         run: cargo test --locked -p victory-gpu --lib hybrid_table_readiness_retries_after_pressure
       - name: Streamline presentation policy regression
         run: cargo test --locked -p victory-gpu --lib hybrid_streamline_present_policy
+
+      - name: Texture format regression suite
+        run: cargo test --locked -p victory-formats --lib texture
+      - name: Adjacent texture spans regression
+        run: cargo test --locked -p victory-gpu --lib small_neighbours_stay
+      - name: Empty texture spans regression
+        run: cargo test --locked -p victory-gpu --lib views_of_no_memory_take_no_place
