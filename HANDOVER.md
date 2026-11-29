@@ -1,5 +1,9 @@
 # CURRENT HANDOVER — 29 November 2026 (WIB)
 
+## Submission optimization integration
+- Applied: 041d0ee6; 225cba4e. Deferred: none. Preserve fence/write ordering; never apply partial interdependent Card::before changes. Runtime unverified.
+
+
 ## Upstream integration extension
 - Applied: cc3b4655; c9c53541 descriptor neutral/eviction; c9c53541 eviction threshold (keep explicit flat reserve); 3e803d88 per-channel ambient scrub (adapted). Deferred: 9e61270f: Error: context mismatch: /// part without waiting. The caller at the title's Present passes its own /// `now_ms`; the async w. CI pending. Keep cache/save/profile and explicit overrides. Ambient helper shader is recompiled normally; no bulk preload.
 
