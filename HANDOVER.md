@@ -1,5 +1,12 @@
 # CURRENT HANDOVER — 29 November 2026 (WIB)
 
+## NVIDIA 05a269d selective port — 29 Nov 2026 WIB
+- Source: https://github.com/trustno1-coder/VIctory-NVIDIA/commit/05a269d86306da6f0c68b69d68f57ae2f7539849 . Adopt exact peak formula and atomic high-water mark on top of renderer recovery PR #2. Replaces the Hybrid >=1024 MiB/settle/budget gate; works also for 390 MiB targets. Both admission and eviction census share the same calculation. Existing room_line, texture floor and title buffer reserve unchanged.
+- Preserve explicit VICTORY_CARD_ROOM_FOR_TARGETS_MB flat rule and VICTORY_HYBRID_ADAPT_TARGET_ROOM=0 rollback. Explicit SETTLE_MS=0 retains flat policy as an additional compatibility guard (difference from upstream default). Tests include upstream examples, Hybrid sample and overflow.
+- 390 MiB stable peak -> 195 MiB reserve, 1116 MiB stable peak -> 558 MiB reserve; prior Hybrid only relaxed if >=1024 MiB after settling. These are calculations, not measured FPS. Less startup reserve may expose pressure when targets grow sharply; high-water mark preserves room across scene changes. No shader fingerprint/cache changes, no preload or migration.
+- Prior recovery head 5a2da3a passed CI 46175791540; revalidate combined candidate. Upstream main f9dfb76 includes many other changes (compare reports 384 commits from pinned base); do not blanket merge. Latest upstream release at check remains v2026.11.28.03. No claims about runtime success. Other changes deferred for separate review.
+
+
 ## Renderer recovery candidate — 29 Nov 2026 WIB
 - Branch hybrid-renderer-recovery-20261129, based on 0c15a0134eb996525fa9dd34fba9e8100c9f8ec7. No new runtime log supplied; screenshot-only feedback is not proof of an active build or individual bottleneck. Candidate CI and real GPU validation pending.
 - Correctness: direct/fresh/listed descriptor table reads no longer publish readiness or remove texture queue retries after staging deferral or upload refusal. Cached-table readiness invalidated on failed reads; cached retries also promote successfully read texture slots. An incomplete constant table is not memoized; draw refused via existing sentinel, slots retained to normal retirement. Out-of-span fresh table explicitly refused instead of binding unfitted title offsets. This addresses identified state errors, not proof of repaired aquarium or black surfaces.

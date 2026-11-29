@@ -1886,7 +1886,7 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
         // world makes in its first frame ([`targets_room_kept`]) counts as
         // used.
         Some([budget, used, ..]) => {
-            used.saturating_sub(crate::pool::texture_room()).saturating_add(crate::shadow::card_room_kept()).saturating_add(targets_room_kept(budget))
+            used.saturating_sub(crate::pool::texture_room()).saturating_add(crate::shadow::card_room_kept()).saturating_add(targets_room_kept())
                 < room_line(budget)
         }
         None => filled < WITHOUT_BUDGET,
@@ -1911,7 +1911,8 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
 /// their room kept, the queue stops that much earlier while the world
 /// loads and gets it back as the targets are made.
 ///
-/// Once the world's targets are made (half of the reserve or more) and
+/// With an explicit flat reserve (or Hybrid opt-out), once the world's targets
+/// are made (half of the reserve or more) and
 /// have not grown by 64 MiB for `VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS`
 /// (20,000; 0: kept for the run, as before), nothing is kept: at 1440p the
 /// targets level off at 2.1-2.9 GB, and the rest of the 3,072 MB (990 MB
@@ -1920,8 +1921,9 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
 /// (2026-11-26 diag run 16:28, 10:59:54: 8,722 MB in use + 836 MB kept
 /// for targets against a line of 9,527 MB). The reserve comes back when
 /// the targets grow by 64 MiB again (a new scene's), for as long again.
+/// By default NVIDIA's peak-based policy below replaces this flat rule.
 #[cfg(windows)]
-pub(crate) fn targets_room_kept(budget: u64) -> u64 {
+pub(crate) fn targets_room_kept() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let most = *MOST.get_or_init(|| {
@@ -1939,6 +1941,9 @@ pub(crate) fn targets_room_kept(budget: u64) -> u64 {
     });
     // Every host texture's bytes less those of the copies the title fills.
     let targets = HOST_TEXTURES[1].load(Relaxed).saturating_sub(KINDS[1].load(Relaxed));
+    // NVIDIA 05a269d: keep the high-water mark across scene transitions.
+    static PEAK: AtomicU64 = AtomicU64::new(0);
+    let peak = PEAK.fetch_max(targets, Relaxed).max(targets);
     // The targets' bytes at their last change of 64 MiB or more, and when
     // they last grew by that much.
     static GREW: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
@@ -1952,24 +1957,22 @@ pub(crate) fn targets_room_kept(budget: u64) -> u64 {
         std::env::var_os("VICTORY_CARD_ROOM_FOR_TARGETS_MB").is_none()
             && std::env::var_os("VICTORY_HYBRID_ADAPT_TARGET_ROOM").is_none_or(|v| v != "0")
     });
-    let kept = hybrid_targets_kept(most, targets, now.saturating_sub(since), settle, budget, adaptive);
-    // The effective value is already included in room_terms' periodic census.
-    kept
+    // Explicit flat reserve and the existing Hybrid opt-out retain legacy
+    // semantics. The explicit zero-settle safety override also stays flat.
+    if adaptive && settle != 0 {
+        targets_kept_from_peak(most, targets, peak)
+    } else {
+        targets_kept(most, targets, now.saturating_sub(since), settle)
+    }
 }
 
-/// Small-budget cards can have a stable, lower-resolution target set below
-/// the old half-reserve threshold. Relax only after observed growth settles;
-/// retain a burst margin in addition to the existing room_line headroom.
-/// Explicit reserve overrides, unknown budgets and large cards keep legacy policy.
+/// Ported from VIctory-NVIDIA 05a269d86306da6f0c68b69d68f57ae2f7539849.
+/// Retain 50% beyond the high-water mark, at least 256 MiB total while
+/// targets are first made, and never exceed the configured reserve.
 #[cfg(any(windows, test))]
-fn hybrid_targets_kept(most: u64, targets: u64, still_ms: u64, settle: u64, budget: u64, adaptive: bool) -> u64 {
-    const MIB: u64 = 1 << 20;
-    let legacy = targets_kept(most, targets, still_ms, settle);
-    if !adaptive || budget == 0 || budget > 8192 * MIB || settle == 0 || still_ms < settle
-        || targets < 1024 * MIB || targets >= most / 2 {
-        return legacy;
-    }
-    legacy.min((budget / 16).max(512 * MIB))
+fn targets_kept_from_peak(most: u64, targets: u64, peak: u64) -> u64 {
+    const LEAST: u64 = 256 << 20;
+    peak.saturating_add(peak / 2).max(LEAST).min(most).saturating_sub(targets)
 }
 
 /// [`targets_room_kept`]'s record of the targets' bytes (`last`) and of
@@ -2017,7 +2020,7 @@ pub(crate) fn room_terms(memory: Option<[u64; 4]>) -> Option<[u64; 6]> {
             used,
             crate::pool::texture_room(),
             crate::shadow::card_room_kept(),
-            targets_room_kept(budget),
+            targets_room_kept(),
             room_line(budget),
         ]
         .map(|bytes| bytes >> 20),
@@ -2354,7 +2357,7 @@ pub(crate) fn let_go_idle() {
         Some([budget, used, ..]) if keep => {
             let used = used.saturating_sub(crate::pool::texture_room())
                 .saturating_add(crate::shadow::card_room_kept())
-                .saturating_add(targets_room_kept(budget));
+                .saturating_add(targets_room_kept());
             crate::host::vram_keep_below(budget, used, room_line(budget))
         }
         _ => (crate::host::vram_idle_ms(memory), u64::MAX),
@@ -5211,18 +5214,21 @@ float4 lit() : SV_Target { return 1.0; }
     #[test]
     fn hybrid_texture_tests_target_reserve() {
         const M: u64 = 1 << 20;
-        let kept = |targets, elapsed, settle, budget, adaptive| hybrid_targets_kept(3072 * M, targets * M, elapsed, settle, budget * M, adaptive) / M;
-        assert_eq!(kept(1116, 20_000, 20_000, 7188, true), 512);
-        assert_eq!(kept(1116, 19_999, 20_000, 7188, true), 1956);
-        assert_eq!(kept(652, 60_000, 20_000, 7188, true), 2420);
-        assert_eq!(kept(1116, 60_000, 0, 7188, true), 1956);
-        assert_eq!(kept(1116, 60_000, 20_000, 7188, false), 1956);
-        assert_eq!(kept(1116, 60_000, 20_000, 0, true), 1956);
-        assert_eq!(kept(1116, 60_000, 20_000, 12000, true), 1956);
-        assert_eq!(kept(2432, 20_000, 20_000, 7188, true), 0);
-        let (_, grew) = targets_seen(1116 * M, 1000, 1180 * M, 30_000);
-        assert_eq!(kept(1180, 30_000 - grew, 20_000, 7188, true), 1892);
-        assert_eq!(hybrid_targets_kept(u64::MAX, 0, u64::MAX, 1, u64::MAX, true), u64::MAX);
+        let most = 3072 * M;
+        // Original upstream cases, including a scene's targets released.
+        assert_eq!(targets_kept_from_peak(most, 390 * M, 390 * M), 195 * M);
+        assert_eq!(targets_kept_from_peak(most, 650 * M, 650 * M), 325 * M);
+        assert_eq!(targets_kept_from_peak(most, 2900 * M, 2900 * M), 172 * M);
+        assert_eq!(targets_kept_from_peak(most, 0, 2900 * M), most);
+        assert_eq!(targets_kept_from_peak(most, 0, 0), 256 * M);
+        // Hybrid's reported 1116 MiB sample, if it is also the peak.
+        assert_eq!(targets_kept_from_peak(most, 1116 * M, 1116 * M), 558 * M);
+        // A smaller scene retains capacity for the larger one.
+        assert_eq!(targets_kept_from_peak(most, 390 * M, 1116 * M), 1284 * M);
+        assert_eq!(targets_kept_from_peak(0, 0, 1116 * M), 0);
+        assert_eq!(targets_kept_from_peak(most, 4000 * M, 4000 * M), 0);
+        assert_eq!(targets_kept_from_peak(u64::MAX, 0, u64::MAX), u64::MAX);
+        assert_eq!(targets_kept(most, 390 * M, 60_000, 0), 2682 * M);
     }
 
     #[test]
