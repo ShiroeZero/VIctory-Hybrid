@@ -1,5 +1,10 @@
 # CURRENT HANDOVER — 29 November 2026 (WIB)
 
+## Combined validation gate
+- Current integration includes upstream 05a269d, 71add4c9, aec5c860 (adapted), 9e8af3e8, 24308042, 2396eda7, cc3b4655, c9c53541 (descriptor/eviction, retain explicit flat reserve), 3e803d88 (adapted), 041d0ee6 and 225cba4e. Add CI for upstream parallel-copy partition and dirty-range coalescing. Prior branch head 380c938 triggered CI 46208409768; final combined head needs its own CI. Merge conflict resolved by merge parent 0942ba7; no main source overwritten.
+- 9e61270f FG gate requires a newer Streamline movie path; a38716d9 and b02c8334 require newer resource APIs absent here; these are deferred, not integrated. Remaining large upstream changes (including Wave64/face shader translation, shader cache key changes, pool refactors, CPU scheduling, sampled marks and high-slot changes) not ported wholesale. Translator source/cache fingerprint unchanged in this package; avoid forcing cache rebuild or preload. No actual FPS benchmark or guarantee.
+
+
 ## Submission optimization integration
 - Applied: 041d0ee6; 225cba4e. Deferred: none. Preserve fence/write ordering; never apply partial interdependent Card::before changes. Runtime unverified.
 

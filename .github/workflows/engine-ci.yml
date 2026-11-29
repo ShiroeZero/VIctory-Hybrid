@@ -46,3 +46,8 @@ jobs:
         run: cargo test --locked -p victory-gpu --lib small_neighbours_stay
       - name: Empty texture spans regression
         run: cargo test --locked -p victory-gpu --lib views_of_no_memory_take_no_place
+
+      - name: Parallel submission copy partition regression
+        run: cargo test --locked -p victory-gpu --lib pack_copy_tasks_splits_large_and_groups_small
+      - name: Dirty range coalescing regression
+        run: cargo test --locked -p victory-gpu --lib push_dirty_runs_coalesces_adjacent_and_overlapping_ranges
