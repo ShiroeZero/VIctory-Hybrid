@@ -1,3 +1,10 @@
+# NVIDIA-based Hybrid candidate — 29 November 2026
+Engine foundation: official NVIDIA v2026.11.29.01, 829188e969ffd2907e5867c5d9aca29bd91cb1b6.
+Upstream rendering, shaders, descriptor handling, scheduling, memory trimming, FG and F1/F2/F3 are retained rather than overwritten by older Hybrid source.
+Hybrid-only opt-ins: compact upload bucket, shared special-window lookups, and bounded retirement-drop worker (all off by default). Old custom rendering/Streamline/heap-mark patches not blindly replayed; upstream includes newer overlapping paths. Existing GPU performance not measured.
+Controller prompts default to gamepad in the Hybrid PowerShell launcher unless explicitly overridden by F1 or -More; MNK remains supported. Existing user settings, save data, SDK and cache paths not modified. Shader cache compatibility is determined by the engine; no forced preload or clear.
+Source candidate validated separately before publication; no automatic main merge. Previous Hybrid remains recoverable through the first parent. Recommend Series S, DLSS Quality, FG 2x, RT off, Thin on, water and reflections on for a matched comparison.
+
 # CURRENT HANDOVER — 29 November 2026 (WIB)
 
 ## Validated CPU submission recovery — 29 Nov 2026 WIB
