@@ -52,7 +52,7 @@ jobs:
           Source candidate validated separately before publication; no automatic main merge. Previous Hybrid remains recoverable through the first parent. Recommend Series S, DLSS Quality, FG 2x, RT off, Thin on, water and reflections on for a matched comparison.
           '@
           $old = Get-Content HANDOVER.md -Raw
-          Set-Content HANDOVER.md ($note + "`n`n" + $old) -Encoding utf8
+          Set-Content HANDOVER.md ($note.TrimEnd() + "`n`n" + $old.TrimEnd()) -Encoding utf8
           Add-Content HYBRID.md "`nCurrent integration base: official NVIDIA v2026.11.29.01 (829188e); see HANDOVER.md for preserved and superseded changes." -Encoding utf8
           Add-Content HYBRID-DEVELOPMENT.md "`nNVIDIA v2026.11.29.01 integration: earlier notes are historical. Shared lookups retain upstream grow/take_longer paths. Cleanup defers only already-retired drop batches, not UAV drains or fence checks. All Hybrid experiments default off." -Encoding utf8
           G add -A
