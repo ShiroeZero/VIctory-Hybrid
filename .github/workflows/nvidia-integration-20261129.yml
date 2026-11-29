@@ -1,0 +1,130 @@
+name: Validate NVIDIA-based Hybrid candidate
+on:
+  push:
+    branches: [integration-nvidia-20261129]
+    paths: ['bootstrap/integrate_nvidia_20261129.py', '.github/workflows/nvidia-integration-20261129.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hybrid-nvidia-20261129
+  cancel-in-progress: false
+env:
+  BASE: b818dcfac541a2daf14d0186613727625145db8f
+  UPSTREAM: 829188e969ffd2907e5867c5d9aca29bd91cb1b6
+  CANDIDATE: hybrid-nvidia-20261129-candidate
+jobs:
+  validate:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    outputs:
+      candidate_sha: ${{ steps.prepare.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Import exact upstream release and retain Hybrid metadata
+        id: prepare
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function G { & git @args; if ($LASTEXITCODE -ne 0) { throw "git failed: $args" } }
+          $port = Join-Path $env:RUNNER_TEMP 'integrate_nvidia_20261129.py'
+          Copy-Item bootstrap/integrate_nvidia_20261129.py $port
+          G fetch --no-tags https://github.com/trustno1-coder/VIctory-NVIDIA.git refs/tags/v2026.11.29.01
+          $actual = (git rev-parse 'FETCH_HEAD^{commit}').Trim()
+          if ($actual -ne $env:UPSTREAM) { throw "Unexpected upstream release: $actual" }
+          G read-tree --reset -u $env:UPSTREAM
+          # Never adopt upstream workflows or run their automation.
+          G rm -r --ignore-unmatch .github
+          G checkout $env:BASE -- .github bootstrap HYBRID.md HYBRID-DEVELOPMENT.md HYBRID-BOOTSTRAP.md HANDOVER.md
+          Copy-Item $port bootstrap/integrate_nvidia_20261129.py
+          python $port (Get-Location).Path
+          if ($LASTEXITCODE -ne 0) { throw 'Reviewed patch did not apply' }
+          $note = @'
+          # NVIDIA-based Hybrid candidate — 29 November 2026
+          Engine foundation: official NVIDIA v2026.11.29.01, 829188e969ffd2907e5867c5d9aca29bd91cb1b6.
+          Upstream rendering, shaders, descriptor handling, scheduling, memory trimming, FG and F1/F2/F3 are retained rather than overwritten by older Hybrid source.
+          Hybrid-only opt-ins: compact upload bucket, shared special-window lookups, and bounded retirement-drop worker (all off by default). Old custom rendering/Streamline/heap-mark patches not blindly replayed; upstream includes newer overlapping paths. Existing GPU performance not measured.
+          Controller prompts default to gamepad in the Hybrid PowerShell launcher unless explicitly overridden by F1 or -More; MNK remains supported. Existing user settings, save data, SDK and cache paths not modified. Shader cache compatibility is determined by the engine; no forced preload or clear.
+          Source candidate validated separately before publication; no automatic main merge. Previous Hybrid remains recoverable through the first parent. Recommend Series S, DLSS Quality, FG 2x, RT off, Thin on, water and reflections on for a matched comparison.
+          '@
+          $old = Get-Content HANDOVER.md -Raw
+          Set-Content HANDOVER.md ($note + "`n`n" + $old) -Encoding utf8
+          Add-Content HYBRID.md "`nCurrent integration base: official NVIDIA v2026.11.29.01 (829188e); see HANDOVER.md for preserved and superseded changes." -Encoding utf8
+          Add-Content HYBRID-DEVELOPMENT.md "`nNVIDIA v2026.11.29.01 integration: earlier notes are historical. Shared lookups retain upstream grow/take_longer paths. Cleanup defers only already-retired drop batches, not UAV drains or fence checks. All Hybrid experiments default off." -Encoding utf8
+          G add -A
+          G diff --cached --check
+          # Also check the actual delta from upstream, excluding our retained metadata.
+          G diff --cached --check $env:UPSTREAM -- crates apps scripts
+          $tree = (git write-tree).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'write-tree failed' }
+          G config user.name 'github-actions[bot]'
+          G config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          $sha = (git commit-tree $tree -p $env:BASE -p $env:UPSTREAM -m 'Integrate NVIDIA v2026.11.29.01 with reviewed Hybrid experiments').Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'commit-tree failed' }
+          G switch --detach $sha
+          G branch $env:CANDIDATE $sha
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+          git show --stat --oneline HEAD
+      - name: Validate exact PowerShell launcher syntax
+        shell: pwsh
+        run: |
+          $tokens = $null; $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/play-foxhound.ps1).Path, [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) { $errors | Out-String | Write-Host; throw 'PowerShell syntax error' }
+      - name: Validate Rust and release build
+        shell: pwsh
+        run: |
+          cargo check --release --locked -p victory
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo check failed' }
+          cargo build --release --locked -p victory
+          if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
+      - name: Run named regression tests (reject zero-test passes)
+        shell: pwsh
+        run: |
+          foreach ($filter in @('hybrid_upload_bucket_rounding','wide_each_scoped_visits_every_index_once_and_handles_nesting','pack_copy_tasks_splits_large_and_groups_small','heap_marks::tests')) {
+            $result = cargo test --locked -p victory-gpu --lib $filter 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            Write-Host $result
+            if ($code -ne 0 -or $result -notmatch 'test result: ok\. [1-9][0-9]* passed') { throw "Failed or missing test: $filter" }
+          }
+      - name: Bundle validated commit (preserve both parents)
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'hybrid-candidate.bundle'
+          git bundle create $bundle "refs/heads/$env:CANDIDATE" "^$env:BASE"
+          if ($LASTEXITCODE -ne 0) { throw 'bundle failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validated-hybrid-candidate
+          path: ${{ runner.temp }}/hybrid-candidate.bundle
+          retention-days: 7
+  publish:
+    needs: validate
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BASE }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: validated-hybrid-candidate
+          path: ${{ runner.temp }}/candidate
+      - name: Publish validated source to separate branch only
+        shell: pwsh
+        env:
+          VALIDATED_SHA: ${{ needs.validate.outputs.candidate_sha }}
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'candidate/hybrid-candidate.bundle'
+          git bundle verify $bundle
+          if ($LASTEXITCODE -ne 0) { throw 'bundle verification failed' }
+          git fetch $bundle "refs/heads/$env:CANDIDATE"
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse FETCH_HEAD).Trim() -ne $env:VALIDATED_SHA) { throw 'candidate identity mismatch' }
+          git push origin "FETCH_HEAD:refs/heads/$env:CANDIDATE"
+          if ($LASTEXITCODE -ne 0) { throw 'candidate branch push failed' }
+          "Validated candidate: $env:VALIDATED_SHA (main unchanged)" >> $env:GITHUB_STEP_SUMMARY
