@@ -13940,6 +13940,7 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         self.each.add(&self.intervals);
         frame_times_line(&mut self.intervals);
+        let (accepted, status, failed) = (self.budget.accepted, self.budget.status, self.budget.failed);
         self.report_budget();
         static TRACE_MEMORY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
             std::env::var_os("VICTORY_MEMORY_TRACE").is_some_and(|v| v == "1")
@@ -13993,7 +13994,7 @@ impl Meter {
         };
         let world = u8::from(crate::world_since().is_some());
         tracing::info!(
-            "HYBRID_SAMPLE v=1 world={world} frames={} elapsed_ms={} base_fps={fps:.3} requested_console={requested_console} console={console} requested_dlss={requested_dlss} dlss={mode} scene={}x{} output={}x{} fg={fg} fg_last={last} gpu_pressure={}",
+            "HYBRID_SAMPLE v=1 world={world} frames={} elapsed_ms={} base_fps={fps:.3} requested_console={requested_console} console={console} requested_dlss={requested_dlss} dlss={mode} scene={}x{} output={}x{} fg={fg} fg_last={last} gpu_pressure={} accepted={accepted} status={status} failed={failed}",
             self.frames, elapsed.as_millis(), scene[0], scene[1], output[0], output[1],
             u8::from(crate::residency::integrated_gpu_pressure())
         );
