@@ -1169,7 +1169,8 @@ mod late {
 
     const PAGE: usize = 4096;
 
-    static PAGES: Mutex<Option<std::collections::HashSet<usize>>> = Mutex::new(None);
+    pub(super) type Pages = Mutex<Option<std::collections::HashSet<usize>>>;
+    static PAGES: Pages = Mutex::new(None);
     /// Fills done on the card compared, found written again, submissions
     /// refused for a learned page; pages learned in all; fills done on the CPU
     /// compared, found written again; fills put off to the card's turn, and
@@ -1183,7 +1184,11 @@ mod late {
 
     /// Whether the title was found writing a page of `[from, to)` late.
     pub(super) fn written(from: usize, to: usize) -> bool {
-        let pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+        written_in(&PAGES, from, to)
+    }
+
+    pub(super) fn written_in(pages: &Pages, from: usize, to: usize) -> bool {
+        let pages = pages.lock().unwrap_or_else(|e| e.into_inner());
         pages.as_ref().is_some_and(|p| (from / PAGE..to.div_ceil(PAGE)).any(|page| p.contains(&page)))
     }
 
@@ -1201,13 +1206,13 @@ mod late {
             return;
         }
         // SAFETY: mapped, `end` bytes.
-        compare(sent, unsafe { std::slice::from_raw_parts(mapped as *const u8, end) });
+        compare_in(&PAGES, sent, unsafe { std::slice::from_raw_parts(mapped as *const u8, end) });
         // SAFETY: mapped above; nothing written.
         unsafe { back.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 })) };
     }
 
     /// [`landed`] with what the card read in `card`.
-    pub(super) fn compare(sent: &[(usize, usize, u64)], card: &[u8]) {
+    pub(super) fn compare_in(pages: &Pages, sent: &[(usize, usize, u64)], card: &[u8]) {
         let mut now = Vec::new();
         for &(src, len, at) in sent {
             let Some(read) = card.get(at as usize..at as usize + len) else { continue };
@@ -1221,13 +1226,17 @@ mod late {
                 continue;
             }
             COUNTS[1].fetch_add(1, Ordering::Relaxed);
-            learn(src, src + len, "on the card");
+            learn(pages, src, src + len, "on the card");
         }
     }
 
     /// The submission has landed: the fills of it the CPU did when it was
     /// sent (upload memory, place, length) compared with title memory now.
     pub(super) fn landed_cpu(cpu: &[(usize, usize, usize)]) {
+        landed_cpu_in(&PAGES, cpu);
+    }
+
+    pub(super) fn landed_cpu_in(pages: &Pages, cpu: &[(usize, usize, usize)]) {
         let mut now = Vec::new();
         for &(dst, src, len) in cpu {
             now.clear();
@@ -1243,12 +1252,12 @@ mod late {
                 continue;
             }
             COUNTS[5].fetch_add(1, Ordering::Relaxed);
-            learn(src, src + len, "on the CPU");
+            learn(pages, src, src + len, "on the CPU");
         }
     }
 
-    fn learn(from: usize, to: usize, by: &str) {
-        let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+    fn learn(pages: &Pages, from: usize, to: usize, by: &str) {
+        let mut pages = pages.lock().unwrap_or_else(|e| e.into_inner());
         let pages = pages.get_or_insert_with(Default::default);
         for page in from / PAGE..to.div_ceil(PAGE) {
             if pages.insert(page) {
@@ -2105,6 +2114,7 @@ mod tests {
     /// one left alone is not.
     #[test]
     fn places_written_after_sending_are_learned() {
+        let pages = late::Pages::default();
         // Two pages of memory of our own, page-aligned, as title memory.
         let memory = vec![0u8; 4 * 4096];
         let page = (memory.as_ptr() as usize).next_multiple_of(4096);
@@ -2115,12 +2125,14 @@ mod tests {
         let card = vec![0u8; 512];
         // SAFETY: inside `memory`.
         unsafe { *(changed as *mut u8).add(88) = 1 };
-        assert!(!late::written(kept, kept + 32) && !late::written(changed, changed + 240));
-        late::compare(&sent, &card);
-        assert!(!late::written(kept, kept + 32));
-        assert!(late::written(changed, changed + 240));
+        assert!(!late::written_in(&pages, kept, kept + 32) && !late::written_in(&pages, changed, changed + 240));
+        late::compare_in(&pages, &sent, &card);
+        assert!(!late::written_in(&pages, kept, kept + 32));
+        assert!(late::written_in(&pages, changed, changed + 240));
         // The whole page: another constant buffer in it waits too.
-        assert!(late::written(page + 4096, page + 4096 + 16));
+        assert!(late::written_in(&pages, page + 4096, page + 4096 + 16));
+        // A separate session/test must not inherit a learned address.
+        assert!(!late::written_in(&late::Pages::default(), changed, changed + 240));
         drop(memory);
     }
 
@@ -2128,6 +2140,7 @@ mod tests {
     /// again before landing, is learned; one that still matches is not.
     #[test]
     fn fills_done_on_the_cpu_are_learned_too() {
+        let pages = late::Pages::default();
         let memory = vec![0u8; 4 * 4096];
         let page = (memory.as_ptr() as usize).next_multiple_of(4096);
         let (kept, changed) = (page + 16, page + 4096 + 0xbd0);
@@ -2137,9 +2150,9 @@ mod tests {
         let cpu = [(up, kept, 32), (up + 512, changed, 0x220)];
         // SAFETY: inside `memory`.
         unsafe { *(changed as *mut u8).add(0x100) = 7 };
-        late::landed_cpu(&cpu);
-        assert!(!late::written(kept, kept + 32));
-        assert!(late::written(changed, changed + 0x220));
+        late::landed_cpu_in(&pages, &cpu);
+        assert!(!late::written_in(&pages, kept, kept + 32));
+        assert!(late::written_in(&pages, changed, changed + 0x220));
         drop((memory, upload));
     }
 
