@@ -855,7 +855,37 @@ pub(crate) fn host_written_like(address: u64, desc: &[u32; 14]) -> Option<This> 
 /// Views made after the host copied into the texture at their memory, of
 /// another block format (`crate::resource::texture_at`): by view, the
 /// texture their levels are taken from at their first use ([`seed_pending`]).
-static SEEDS: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SeedEntry {
+    source: usize,
+    ticket: u64,
+    recording: bool,
+}
+
+static SEEDS: Mutex<Option<HashMap<usize, SeedEntry>>> = Mutex::new(None);
+static SEED_TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SeedResult {
+    NoSeed,
+    Recorded,
+    Deferred,
+    Invalid,
+}
+
+// A completion may only change its own generation. A newer registration
+// (even with the same source address) must survive an older copy attempt.
+fn finish_seed(map: &mut HashMap<usize, SeedEntry>, view: usize, ticket: u64, result: SeedResult) {
+    if let Some(entry) = map.get_mut(&view) {
+        if entry.ticket != ticket { return; }
+        if result == SeedResult::Deferred {
+            entry.recording = false;
+        } else {
+            map.remove(&view);
+        }
+    }
+}
+
 
 /// A title texture the host copied into at `address` whose levels a view
 /// with description words `desc` can take: the same width, height and
@@ -878,7 +908,9 @@ pub(crate) fn host_written_block_like(address: u64, desc: &[u32; 14]) -> Option<
 /// never from title memory (which the host's copies into `source` did not
 /// reach). Later copies into `source` reach it too (`crate::resource::placed_twins`).
 pub(crate) fn seed_later(view: This, source: This) {
-    SEEDS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(view as usize, source as usize);
+    let ticket = SEED_TICKET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    SEEDS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new)
+        .insert(view as usize, SeedEntry { source: source as usize, ticket, recording: false });
     host_written(view);
     tracing::info!(view = ?view, source = ?source, "a view over a texture the host copied into takes its levels from it");
 }
@@ -886,31 +918,47 @@ pub(crate) fn seed_later(view: This, source: This) {
 /// If `view` is waiting for its levels ([`seed_later`]): they are copied
 /// now, through a buffer (the formats differ: a BC3 texture's blocks read as
 /// BC7). Whether something was recorded.
-pub(crate) fn seed_pending(list: &HostList, view: This) -> bool {
-    let source_held = {
+pub(crate) fn seed_pending(list: &HostList, view: This) -> SeedResult {
+    let (source_held, ticket) = {
         let mut seeds = SEEDS.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(seeds) = seeds.as_mut() else { return false };
-        let Some(source) = seeds.remove(&(view as usize)) else { return false };
-        // Resource::drop removes this registry entry before freeing storage.
-        // Pin under its lock, but never drop the pin while holding the lock.
-        let Some(held) = crate::resource::Held::pin_registered(source as This) else { return false };
-        held
+        let Some(seeds) = seeds.as_mut() else { return SeedResult::NoSeed };
+        let Some(entry) = seeds.get_mut(&(view as usize)) else { return SeedResult::NoSeed };
+        if entry.recording { return SeedResult::Deferred; }
+        // Pin under the registry lock; Resource::drop removes entries
+        // before freeing their storage. Never drop the pin under the lock.
+        let Some(held) = crate::resource::Held::pin_registered(entry.source as This) else {
+            seeds.remove(&(view as usize));
+            return SeedResult::Invalid;
+        };
+        entry.recording = true;
+        (held, entry.ticket)
     };
-    let source = source_held.get();
+    let result = record_seed(list, view, source_held.get());
+    if let Some(map) = SEEDS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        finish_seed(map, view as usize, ticket, result);
+    }
+    if result == SeedResult::Invalid {
+        tracing::warn!(?view, "texture alias seed incompatible with host copy layout");
+    }
+    result
+}
+
+fn record_seed(list: &HostList, view: This, source: This) -> SeedResult {
     const COPY_DEST: u32 = 0x400;
     const COPY_SOURCE: u32 = 0x800;
     crate::resource::want_level(view, 0);
-    let (Some(to), Some(from), Some(host)) =
-        (crate::resource::host_resource(view), crate::resource::host_resource(source), host())
+    let (Some(to_copy), Some(from_copy), Some(host)) =
+        (crate::resource::host_copy(view), crate::resource::host_copy(source), host())
     else {
-        return false;
+        return SeedResult::Deferred;
     };
-    // SAFETY: live textures.
+    let (to, from) = (&to_copy.texture, &from_copy.texture);
+    // SAFETY: live Arc-owned textures, retained by list transitions below.
     let (of_to, of_from) = unsafe { (to.GetDesc(), from.GetDesc()) };
     let layers = u32::from(of_to.DepthOrArraySize.max(1));
     let (levels_to, levels_from) = (u32::from(of_to.MipLevels.max(1)), u32::from(of_from.MipLevels.max(1)));
     if levels_to > levels_from || layers != u32::from(of_from.DepthOrArraySize.max(1)) {
-        return false;
+        return SeedResult::Invalid;
     }
     let mut parts = Vec::new();
     let mut at = 0u64;
@@ -926,7 +974,7 @@ pub(crate) fn seed_pending(list: &HostList, view: This) -> bool {
             }
             let (fa, fb) = (a.Footprint, b.Footprint);
             if (fa.Width, fa.Height, fa.Depth, fa.RowPitch) != (fb.Width, fb.Height, fb.Depth, fb.RowPitch) {
-                return false;
+                return SeedResult::Invalid;
             }
             at = at.next_multiple_of(512);
             a.Offset = at;
@@ -936,12 +984,7 @@ pub(crate) fn seed_pending(list: &HostList, view: This) -> bool {
         }
     }
     let Some(buffer) = host.uav_buffer(at.max(512)) else {
-        // A temporary allocation failure must not consume a pending seed.
-        // A newer registration wins; the held source is still alive here.
-        SEEDS.lock().unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(HashMap::new)
-            .entry(view as usize).or_insert(source as usize);
-        return false;
+        return SeedResult::Deferred;
     };
     list.keep(&buffer);
     crate::list::ensure_state(list, source, COPY_SOURCE);
@@ -968,7 +1011,23 @@ pub(crate) fn seed_pending(list: &HostList, view: This) -> bool {
             list.list.CopyTextureRegion(&into, 0, 0, 0, &out, None);
         }
     }
-    true
+    SeedResult::Recorded
+}
+
+#[test]
+fn hybrid_seed_retry_is_generation_safe() {
+    let mut map = HashMap::new();
+    map.insert(1, SeedEntry { source: 2, ticket: 3, recording: true });
+    finish_seed(&mut map, 1, 3, SeedResult::Deferred);
+    assert!(!map[&1].recording);
+    map.insert(1, SeedEntry { source: 2, ticket: 4, recording: true });
+    finish_seed(&mut map, 1, 3, SeedResult::Recorded);
+    assert_eq!(map[&1].ticket, 4);
+    assert!(map[&1].recording);
+    finish_seed(&mut map, 1, 4, SeedResult::Recorded);
+    assert!(!map.contains_key(&1));
+    finish_seed(&mut map, 1, 4, SeedResult::Deferred);
+    assert!(!map.contains_key(&1));
 }
 
 /// A texture the title placed at `address` (description words `desc`) was
@@ -1035,7 +1094,7 @@ pub(crate) fn forget(resource: usize) {
         set.remove(&resource);
     }
     if let Some(seeds) = SEEDS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        seeds.retain(|&view, source| view != resource && *source != resource);
+        seeds.retain(|&view, entry| view != resource && entry.source != resource);
     }
     let mut through = THROUGH.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(through) = through.as_mut() {
