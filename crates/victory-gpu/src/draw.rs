@@ -4029,8 +4029,8 @@ impl State {
         });
         // And with room, the textures whose upload left a held level
         // without the card's memory are uploaded again.
-        if room || crate::tiles::reusable_tiles() {
-            before(0, || host.texture_slots_waiting(frame));
+        if room || crate::tiles::reusable_tiles() || crate::tiles::coarse_tiles_available() {
+            before(0, || host.texture_slots_waiting(frame, room));
         }
         // (And what the queue knew of each, `known`: see `Tells`.)
         let (mut due, mut known, census) =
