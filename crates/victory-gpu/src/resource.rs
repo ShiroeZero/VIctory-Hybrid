@@ -1595,6 +1595,12 @@ pub(crate) struct Held(This);
 
 #[cfg(windows)]
 impl Held {
+    /// Pin a texture while a registry lock guarantees its storage still exists.
+    /// The caller must drop the registry lock before dropping this guard.
+    pub(crate) fn pin_registered(this: This) -> Option<Self> {
+        crate::object::add_ref_alive(this).then(|| Self(this))
+    }
+
     /// The texture the handle keeps alive.
     pub(crate) fn get(&self) -> This {
         self.0
