@@ -391,6 +391,27 @@ impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Tra
     }
 }
 
+// Bounded process-wide single-flight lanes for cache misses. Hits do not
+// acquire a lane. The full cache key remains unchanged; unrelated keys
+// may share a lane, but can never share the wrong translation.
+fn miss_lane(path: &std::path::Path) -> &'static Mutex<()> {
+    use std::hash::{Hash, Hasher};
+    static LANES: [Mutex<()>; 256] = [const { Mutex::new(()) }; 256];
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hash);
+    &LANES[hash.finish() as usize % LANES.len()]
+}
+
+fn valid_cached_shader(path: &std::path::Path) -> Option<HostShader> {
+    let shader = std::fs::read(path).ok().and_then(|bytes| decode(&bytes))?;
+    if !victory_shader::emit::sampled_marks_on() && shader.root_uavs.contains(&victory_shader::emit::SLOT_SAMPLED) {
+        return None;
+    }
+    HITS.fetch_add(1, Ordering::Relaxed);
+    tracing::debug!(path = %path.display(), "shader from the cache");
+    Some(shader)
+}
+
 fn cached(
     cache: &Cache,
     build: &[u8; 32],
@@ -404,17 +425,14 @@ fn cached(
     };
     let key = CacheKey::new(&converter, &input);
     let path = cache.path_for(&key);
+    if let Some(shader) = valid_cached_shader(&path) { return Ok(shader); }
+    let _lane = miss_lane(&path).lock().unwrap_or_else(|e| e.into_inner());
+    // Another worker may have published while we waited.
+    if let Some(shader) = valid_cached_shader(&path) { return Ok(shader); }
     if let Some(shader) = std::fs::read(&path).ok().and_then(|bytes| decode(&bytes)) {
         if !victory_shader::emit::sampled_marks_on() && shader.root_uavs.contains(&victory_shader::emit::SLOT_SAMPLED) {
-            tracing::debug!(
-                path = %path.display(),
-                "shader cache entry carries SLOT_SAMPLED while VICTORY_SAMPLED_MARKS=0; translating again"
-            );
+            tracing::debug!(path = %path.display(), "incompatible SLOT_SAMPLED cache entry; translating again");
             let _ = std::fs::remove_file(&path);
-        } else {
-            HITS.fetch_add(1, Ordering::Relaxed);
-            tracing::debug!(path = %path.display(), "shader from the cache");
-            return Ok(shader);
         }
     }
 
@@ -760,6 +778,28 @@ mod tests {
         // Failures are not stored.
         let fail = |_: &[u8]| Err::<HostShader, _>("unsupported".to_owned());
         assert!(cached(&cache, &build, b"other", fail).is_err());
+    }
+
+    #[test]
+    fn hybrid_concurrent_shader_cache_misses_translate_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        let runs = AtomicU64::new(0);
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    let result = cached(&cache, &[7; 32], b"same shader", |_| {
+                        runs.fetch_add(1, Ordering::Relaxed);
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                        Ok(shader())
+                    });
+                    assert_eq!(result, Ok(shader()));
+                });
+            }
+        });
+        assert_eq!(runs.load(Ordering::Relaxed), 1);
     }
 
     /// No more than the limit translate at once, and every one gets a turn.
