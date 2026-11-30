@@ -225,8 +225,7 @@ impl Composer {
         list: &ID3D12GraphicsCommandList,
         base: (&ID3D12Resource, DXGI_FORMAT, Placement),
         overlay: Option<(&ID3D12Resource, DXGI_FORMAT, Placement)>,
-        back: &ID3D12Resource,
-        (width, height): (u32, u32),
+        (back, (width, height)): (&ID3D12Resource, (u32, u32)),
     ) -> windows::core::Result<()> {
         let mut constants = [0u32; CONSTANTS as usize];
         let planes = [Some(base), overlay];

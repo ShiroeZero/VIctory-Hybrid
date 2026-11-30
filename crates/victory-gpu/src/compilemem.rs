@@ -192,6 +192,14 @@ struct State {
     started_since_line: u64,
 }
 
+/// Admission flags are one policy snapshot for the compile request.
+struct Admission {
+    gated: bool,
+    just_failed: bool,
+    adaptive: bool,
+    pressured: bool,
+}
+
 impl State {
     /// Admits a compile if the rule says so; the figures are the system's now.
     /// Returns the verdict and, if admitted, the compile's id.
@@ -201,10 +209,7 @@ impl State {
         figures: Option<Figures>,
         floors: Floors,
         private: u64,
-        gated: bool,
-        just_failed: bool,
-        adaptive: bool,
-        pressured: bool,
+        Admission { gated, just_failed, adaptive, pressured }: Admission,
     ) -> (Verdict, u64) {
         let mut verdict = if gated && adaptive {
             adaptive_admit(figures, floors, self.running.len(), self.estimator.expected(), just_failed, pressured)
@@ -303,7 +308,12 @@ pub(crate) fn begin(name: &str) -> Option<Permit> {
         let figures = crate::memguard::figures_now();
         let private = process_memory().private;
         let adaptive = adaptive_on();
-        let (verdict, id) = state.try_start(name, figures, floors, private, gated, crate::residency::upload_refused() || (adaptive && driver_oom_recent()), adaptive, crate::residency::integrated_prefetch_pressure());
+        let (verdict, id) = state.try_start(name, figures, floors, private, Admission {
+            gated,
+            just_failed: crate::residency::upload_refused() || (adaptive && driver_oom_recent()),
+            adaptive,
+            pressured: crate::residency::integrated_prefetch_pressure(),
+        });
         if verdict == Verdict::Allow {
             if waited {
                 state.waited += 1;
@@ -433,7 +443,7 @@ mod tests {
     }
 
     fn start(s: &mut State, name: &str, f: Option<Figures>, private: u64) -> Verdict {
-        s.try_start(name, f, floors(), private, true, false, false, false).0
+        s.try_start(name, f, floors(), private, Admission { gated: true, just_failed: false, adaptive: false, pressured: false }).0
     }
 
     #[test]
@@ -524,10 +534,10 @@ mod tests {
         assert_eq!(admit(f, floors(), 1, GB, false), Verdict::Allow);
         // The state does the same: the first starts, the second is not let.
         let mut s = State::default();
-        assert_eq!(s.try_start("a", f, floors(), 0, true, true, false, false).0, Verdict::Allow);
-        assert_eq!(s.try_start("b", f, floors(), 0, true, true, false, false).0, Verdict::Throttle);
+        assert_eq!(s.try_start("a", f, floors(), 0, Admission { gated: true, just_failed: true, adaptive: false, pressured: false }).0, Verdict::Allow);
+        assert_eq!(s.try_start("b", f, floors(), 0, Admission { gated: true, just_failed: true, adaptive: false, pressured: false }).0, Verdict::Throttle);
         // Off: it makes no difference.
-        assert_eq!(s.try_start("c", f, floors(), 0, false, true, false, false).0, Verdict::Allow);
+        assert_eq!(s.try_start("c", f, floors(), 0, Admission { gated: false, just_failed: true, adaptive: false, pressured: false }).0, Verdict::Allow);
     }
 
     #[test]
@@ -559,7 +569,7 @@ mod tests {
         // Off: everything goes ahead.
         let mut off = State::default();
         for _ in 0..20 {
-            assert_eq!(off.try_start("p", figures(GB, GB), floors(), 0, false, false, false, false).0, Verdict::Allow);
+            assert_eq!(off.try_start("p", figures(GB, GB), floors(), 0, Admission { gated: false, just_failed: false, adaptive: false, pressured: false }).0, Verdict::Allow);
         }
     }
 

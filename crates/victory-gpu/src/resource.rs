@@ -3540,6 +3540,13 @@ fn oldest_covering(mut copies: Vec<(usize, u64, u64)>, need: u64) -> Vec<usize> 
     out
 }
 
+/// A descriptor being rebuilt vetoes release, independently of age and
+/// Arc count. Those are rechecked under the resource's own lock.
+#[cfg(any(windows, test))]
+fn slot_copy_evictable(busy: bool, idle: bool, refs: usize) -> bool {
+    !busy && idle && refs == 1
+}
+
 /// With [`slot_evict_settings`], under pressure: lets go of idle host
 /// copies of textures the title fills that only title slots hold, the ones
 /// a draw reads through a table (`crate::descriptor::evictable_slots`).
@@ -3680,8 +3687,11 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64, flush: u8) -> 
                 let gone = {
                     let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
                     let idle = made.as_ref().is_some_and(|(host, _)| {
-                        crate::host::long_ago(r.host.used.load(Relaxed), evict_idle_ms, frames)
-                            && std::sync::Arc::strong_count(host) == 1
+                        slot_copy_evictable(
+                            busy,
+                            crate::host::long_ago(r.host.used.load(Relaxed), evict_idle_ms, frames),
+                            std::sync::Arc::strong_count(host),
+                        )
                     });
                     if idle {
                         // As the sweep lets a copy go (`let_go_idle`).
@@ -3711,8 +3721,8 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64, flush: u8) -> 
                 crate::host::retire(host);
             }
             Some(None) => {
-                // Used meanwhile: its slots are made again before the next
-                // submission.
+                // Busy or used meanwhile: restore slots already reset before
+                // the next submission using the existing waiting queue.
                 SLOT_EVICT[6].fetch_add(1, Relaxed);
                 crate::descriptor::texture_made(at);
             }
@@ -5319,6 +5329,14 @@ mod tests {
         // Under the low line: off, and it stays off until the high one again.
         assert_eq!(slot_plan(true, budget, 750, high, low, cap), (false, 0));
         assert_eq!(slot_plan(false, budget, 840, high, low, cap), (false, 0));
+    }
+
+    #[test]
+    fn busy_descriptor_vetoes_slot_copy_eviction() {
+        assert!(slot_copy_evictable(false, true, 1));
+        assert!(!slot_copy_evictable(true, true, 1));
+        assert!(!slot_copy_evictable(false, false, 1));
+        assert!(!slot_copy_evictable(false, true, 2));
     }
 
     #[test]

@@ -291,6 +291,21 @@ fn give_back(index: usize, runs: &[(u32, u32)]) {
     }
 }
 
+/// One streaming admission decision; these flags never alter guest identity.
+struct UploadPolicy {
+    room: bool,
+    reuse: bool,
+    coarse: bool,
+}
+
+/// Per-subresource mapping permissions for a single tile grant.
+struct TileGrant {
+    named: u32,
+    may: u32,
+    growth: u32,
+    title_upload: bool,
+}
+
 /// What is given so far to one texture.
 struct Given {
     /// Per level with tiles of its own: whether it has them.
@@ -433,7 +448,11 @@ impl Tiled {
     /// the level would stay empty until the title writes the texture.
     pub(crate) fn uploaded(&self, texture: &ID3D12Resource, held: u32, room: bool) -> (bool, bool) {
         match host() {
-            Some(host) => self.uploaded_policy(host.queue(), &host.device, texture, held, room, pressure_reuse(), coarse_recovery() && crate::resource::coarse_recovery_allowed()),
+            Some(host) => self.uploaded_policy(host.queue(), &host.device, texture, held, UploadPolicy {
+                room,
+                reuse: pressure_reuse(),
+                coarse: coarse_recovery() && crate::resource::coarse_recovery_allowed(),
+            }),
             None => (false, false),
         }
     }
@@ -441,6 +460,7 @@ impl Tiled {
     /// [`Tiled::uploaded`] on a queue and a device. `reuse` permits held
     /// levels to use already allocated free tiles even when `room` is false.
     /// The strict policy is retained for the existing GPU regression tests.
+    #[cfg(test)]
     pub(crate) fn uploaded_on(
         &self,
         queue: &ID3D12CommandQueue,
@@ -450,7 +470,7 @@ impl Tiled {
         room: bool,
         reuse: bool,
     ) -> (bool, bool) {
-        self.uploaded_policy(queue, device, texture, held, room, reuse, false)
+        self.uploaded_policy(queue, device, texture, held, UploadPolicy { room, reuse, coarse: false })
     }
 
     fn uploaded_policy(
@@ -459,9 +479,7 @@ impl Tiled {
         device: &ID3D12Device,
         texture: &ID3D12Resource,
         held: u32,
-        room: bool,
-        reuse: bool,
-        coarse: bool,
+        UploadPolicy { room, reuse, coarse }: UploadPolicy,
     ) -> (bool, bool) {
         let held = held & self.every_level();
         let mut given = self.given.lock().unwrap_or_else(|e| e.into_inner());
@@ -480,7 +498,7 @@ impl Tiled {
             }
         }
         let growth = if room { named } else { card };
-        let changed = self.give_locked(&mut given, queue, device, texture, named, may, growth, true);
+        let changed = self.give_locked(&mut given, queue, device, texture, TileGrant { named, may, growth, title_upload: true });
         let missing = self.without_locked(&given, named) != 0;
         (changed, missing)
     }
@@ -515,10 +533,12 @@ impl Tiled {
             queue,
             device,
             texture,
-            prev | levels | self.held.load(Ordering::Relaxed),
-            levels,
-            levels,
-            false,
+            TileGrant {
+                named: prev | levels | self.held.load(Ordering::Relaxed),
+                may: levels,
+                growth: levels,
+                title_upload: false,
+            },
         );
         // Only levels that actually received tiles (or already had them) saw
         // the card's write; a level that got no tiles saw its zeros and write
@@ -608,7 +628,7 @@ impl Tiled {
         may: u32,
     ) -> bool {
         let mut given = self.given.lock().unwrap_or_else(|e| e.into_inner());
-        self.give_locked(&mut given, queue, device, texture, named, may, may, false)
+        self.give_locked(&mut given, queue, device, texture, TileGrant { named, may, growth: may, title_upload: false })
     }
 
     fn give_locked(
@@ -617,10 +637,7 @@ impl Tiled {
         queue: &ID3D12CommandQueue,
         device: &ID3D12Device,
         texture: &ID3D12Resource,
-        named: u32,
-        may: u32,
-        growth: u32,
-        title_upload: bool,
+        TileGrant { named, may, growth, title_upload }: TileGrant,
     ) -> bool {
         let has = |level: u32| level < 32 && named & (1 << level) != 0;
         let now = |level: u32| level < 32 && named & may & (1 << level) != 0;

@@ -1835,14 +1835,14 @@ mod tests {
         assert!(spare.give((1, false), 4096, 65536).is_none());
         assert!(spare.give((2, true), 4096, 65536).is_none());
         // Write-combined request skips the newer write-back entry.
-        assert_eq!(take_spare_wb(&mut spare, 4096, false, |x| x.1), Some((1, false)));
+        assert_eq!(take_spare_wb(&mut spare, 4096, false, false, |x| x.1).map(|(chunk, _)| chunk), Some((1, false)));
         // Write-combined request never receives the remaining write-back entry.
-        assert_eq!(take_spare_wb(&mut spare, 4096, false, |x| x.1), None);
+        assert_eq!(take_spare_wb(&mut spare, 4096, false, false, |x| x.1).map(|(chunk, _)| chunk), None);
         // Write-back request prefers write-back when both exist.
         assert!(spare.give((3, false), 4096, 65536).is_none());
-        assert_eq!(take_spare_wb(&mut spare, 4096, true, |x| x.1), Some((2, true)));
+        assert_eq!(take_spare_wb(&mut spare, 4096, false, true, |x| x.1).map(|(chunk, _)| chunk), Some((2, true)));
         // After a fallback, write-back still reuses the kept write-combined chunk.
-        assert_eq!(take_spare_wb(&mut spare, 4096, true, |x| x.1), Some((3, false)));
+        assert_eq!(take_spare_wb(&mut spare, 4096, false, true, |x| x.1).map(|(chunk, _)| chunk), Some((3, false)));
     }
 }
 
@@ -3029,10 +3029,9 @@ fn scratch_wb(host: &Host) -> bool {
 /// Picks a kept chunk of `size` bytes from `spare`: write-combined callers
 /// (`wb == false`) only take write-combined chunks; write-back callers prefer
 /// write-back chunks and reuse write-combined fallback chunks when none exist.
-fn take_spare_wb<T>(spare: &mut Spare<T>, size: u64, wb: bool, is_wb: impl Fn(&T) -> bool) -> Option<T> {
-    spare
-        .take_if(size, |t| is_wb(t) == wb)
-        .or_else(|| wb.then(|| spare.take(size)).flatten())
+fn take_spare_wb<T>(spare: &mut Spare<T>, size: u64, any: bool, wb: bool, is_wb: impl Fn(&T) -> bool) -> Option<(T, u64)> {
+    take_kept(spare, size, any, |t| is_wb(t) == wb)
+        .or_else(|| wb.then(|| take_kept(spare, size, any, |_| true)).flatten())
 }
 
 /// A scratch chunk of `size` bytes or more: one kept ([`SPARE`]) or a new
@@ -3058,9 +3057,12 @@ fn take_chunk_kind(host: &Host, size: u64, wb: bool, shared: bool) -> Option<(Ch
         // A write-back chunk asked for and none kept: a write-combined one
         // serves (`take_spare_wb`).
         let any = scratch_any_size();
-        if let Some((chunk, size)) = take_kept(&mut spare, size, any, |c| shared || c.wb == wb)
-            .or_else(|| (wb && !shared).then(|| take_kept(&mut spare, size, any, |_| true)).flatten())
-        {
+        let kept = if shared {
+            take_kept(&mut spare, size, any, |_| true)
+        } else {
+            take_spare_wb(&mut spare, size, any, wb, |c| c.wb)
+        };
+        if let Some((chunk, size)) = kept {
             ALIVE[3].fetch_sub(1, Ordering::Relaxed);
             ALIVE[4].fetch_sub(size, Ordering::Relaxed);
             ALIVE[5].fetch_add(1, Ordering::Relaxed);
@@ -12689,7 +12691,6 @@ impl Batch {
         if ahead {
             crate::watch::ahead_snapshot_into(&mut self.ahead_snap);
         }
-        let ahead_snap = &self.ahead_snap;
         FLUSHES[3].fetch_add(spans.len() as u64, Ordering::Relaxed);
         // (The textures one to a thread; the copies as `VICTORY_WIDE_CHUNK` says.)
         crate::shadow::wide_each_scoped(spans.len() + due.len(), 1, &|lo, hi| {
@@ -12830,7 +12831,6 @@ impl Batch {
         // and any thread woken. (Thousands of them, the heap's buffer views
         // once a frame: on the threads, below.)
         const FEW: usize = 256;
-        const MANY_CHUNK: usize = 8;
         let light = crate::watch::light();
         let batch = crate::shadow::new_batch();
         let kept = crate::watch::is_kept();
@@ -14757,8 +14757,7 @@ impl Host {
                         list,
                         (texture, base_fmt, placement[0]),
                         over.map(|(over, _, over_fmt)| (over, over_fmt, placement[1])),
-                        &back,
-                        (width, height),
+                        (&back, (width, height)),
                     ) {
                         copy.close();
                         drop(back);
@@ -14812,8 +14811,7 @@ impl Host {
                     list,
                     (texture, view, crate::compose::Placement::WHOLE),
                     None,
-                    &back,
-                    (width, height),
+                    (&back, (width, height)),
                 ) {
                     copy.close();
                     tracing::warn!(%err, format = desc.Format.0, "could not record the single-plane draw; frame not shown");
