@@ -1,3 +1,7 @@
+# Exact allocation ownership follow-up
+
+Pending block-format seed registry now owns the actual existing host-copy Arc, not a guest object address. A source title object's destruction no longer cancels that pending copy; destination destruction releases its reference, and completion/replace release outside the registry lock. No new unsafe Send implementation. HostList::transition_copy uses the existing state and alias tracker for the exact retained allocations; seed recording does not re-resolve a potentially replaced source. Tests use a weak reference to verify retention and release by matching generation. The source must have a made host allocation at registration (otherwise explicit warning and no seed); no fabricated copy from stale guest bytes. This does not prove the contents of physically overlapping alias pages or command-list execution order; GPU tests and broader range ownership remain required. Pending references can retain memory until resolved or destination released; verify under long-session pressure. No cache, save, SDK, F2 or settings changes.
+
 # Texture ownership and retry integration — 30 Nov 2026
 
 Previous head 1bf62bb passed Windows CI 46422272648 (release build and named regressions). GUI head 59ac1d1 passed 46422299627. Both PRs remain unmerged; new engine head requires fresh CI.
