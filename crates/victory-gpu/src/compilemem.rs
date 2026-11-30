@@ -303,7 +303,7 @@ pub(crate) fn begin(name: &str) -> Option<Permit> {
         let figures = crate::memguard::figures_now();
         let private = process_memory().private;
         let adaptive = adaptive_on();
-        let (verdict, id) = state.try_start(name, figures, floors, private, gated, crate::residency::upload_refused() || (adaptive && driver_oom_recent()), adaptive, crate::residency::pressured());
+        let (verdict, id) = state.try_start(name, figures, floors, private, gated, crate::residency::upload_refused() || (adaptive && driver_oom_recent()), adaptive, crate::residency::integrated_prefetch_pressure());
         if verdict == Verdict::Allow {
             if waited {
                 state.waited += 1;
@@ -407,7 +407,7 @@ fn line(g: &Gate) {
     let n = LINES.fetch_add(1, Ordering::Relaxed) + 1;
     tracing::info!(
         n,
-        pressured = crate::residency::pressured(),
+        pressured = crate::residency::integrated_prefetch_pressure(),
         "compile memory: process {} MB private, {} MB in memory; the PC has {} MB free and {} MB left to commit; buffer mirror span {} MB, texture staging {} MB; compiles: {text}",
         mb(p.private),
         mb(p.working),
