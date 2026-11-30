@@ -428,11 +428,12 @@ fn cached(
     let _lane = miss_lane(&path).lock().unwrap_or_else(|e| e.into_inner());
     // Another worker may have published while we waited.
     if let Some(shader) = valid_cached_shader(&path) { return Ok(shader); }
-    if let Some(shader) = std::fs::read(&path).ok().and_then(|bytes| decode(&bytes)) {
-        if !victory_shader::emit::sampled_marks_on() && shader.root_uavs.contains(&victory_shader::emit::SLOT_SAMPLED) {
-            tracing::debug!(path = %path.display(), "incompatible SLOT_SAMPLED cache entry; translating again");
-            let _ = std::fs::remove_file(&path);
-        }
+    if let Some(shader) = std::fs::read(&path).ok().and_then(|bytes| decode(&bytes))
+        && !victory_shader::emit::sampled_marks_on()
+        && shader.root_uavs.contains(&victory_shader::emit::SLOT_SAMPLED)
+    {
+        tracing::debug!(path = %path.display(), "incompatible SLOT_SAMPLED cache entry; translating again");
+        let _ = std::fs::remove_file(&path);
     }
 
     let published = cache.convert_and_store(&key, &converter, &input);
