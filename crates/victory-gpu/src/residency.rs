@@ -7,6 +7,50 @@ const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 static PRESSURED: AtomicBool = AtomicBool::new(false);
 static HEADROOM: AtomicU64 = AtomicU64::new(u64::MAX);
+// Independent of hard host-memory pressure: a GPU budget crossing alone
+// must not stop required texture uploads or force unsafe resource eviction.
+static GPU_PRESSURED: AtomicBool = AtomicBool::new(false);
+
+fn integrated_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_HYBRID_INTEGRATED_PRESSURE").is_none_or(|v| v != "0"))
+}
+
+fn gpu_pressure_step(was: bool, memory: Option<[u64; 4]>, physical: u64) -> bool {
+    let Some([local_budget, local_used, shared_budget, shared_used]) = memory else { return was };
+    // Ignore absent budgets. Use wide arithmetic for ratios and hysteresis.
+    let above = |used: u64, budget: u64, pct: u128| {
+        budget != 0 && u128::from(used) * 100 >= u128::from(budget) * pct
+    };
+    let local = above(local_used, local_budget, if was { 95 } else { 100 });
+    let shared = above(shared_used, shared_budget, if was { 85 } else { 95 });
+    // Under local pressure alone the existing room/eviction policy owns
+    // admission; coordinate only when shared/physical memory is also tight.
+    (local || shared) && physical < if was { 6 * GIB } else { 4 * GIB }
+}
+
+pub(crate) fn integrated_gpu_pressure() -> bool {
+    integrated_on() && GPU_PRESSURED.load(Ordering::Relaxed)
+}
+
+// A shared sample supplied by the existing host sweep, never a new DXGI
+// query on the draw hot path. A missing memory sample preserves state.
+pub(crate) fn update_gpu_pressure(memory: Option<[u64; 4]>) {
+    if !integrated_on() { return; }
+    let Some(status) = memory_status() else { return };
+    let was = GPU_PRESSURED.load(Ordering::Relaxed);
+    let next = gpu_pressure_step(was, memory, status.ullAvailPhys);
+    if GPU_PRESSURED.swap(next, Ordering::Relaxed) != next {
+        tracing::info!(active = next, physical_free_mib = status.ullAvailPhys >> 20,
+            "hybrid integrated GPU/host pressure changed");
+    }
+}
+
+// Preserve normal/required admission. Only extra speculative catch-up
+// is suppressed by callers under correlated local/shared pressure.
+pub(crate) fn integrated_prefetch_pressure() -> bool {
+    pressured() || integrated_gpu_pressure()
+}
 
 pub(crate) fn memory_status() -> Option<MEMORYSTATUSEX> {
     // SAFETY: the API initializes the fields of a correctly sized structure.
@@ -417,6 +461,20 @@ pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hybrid_integrated_gpu_pressure_has_hysteresis_and_preserves_unknown() {
+        let sample = |local, shared| Some([100, local, 100, shared]);
+        assert!(!gpu_pressure_step(false, sample(100, 10), 8 * GIB));
+        assert!(gpu_pressure_step(false, sample(100, 10), 3 * GIB));
+        assert!(gpu_pressure_step(false, sample(50, 96), 3 * GIB));
+        assert!(!gpu_pressure_step(false, sample(99, 94), 3 * GIB));
+        assert!(gpu_pressure_step(true, sample(95, 80), 5 * GIB));
+        assert!(!gpu_pressure_step(true, sample(94, 84), 5 * GIB));
+        assert!(!gpu_pressure_step(true, sample(100, 100), 6 * GIB));
+        assert!(gpu_pressure_step(true, None, 2 * GIB));
+        assert!(!gpu_pressure_step(false, Some([0, 100, 0, 100]), 2 * GIB));
+    }
 
     #[test]
     fn pagefile_growth_is_not_counted_twice_after_the_os_expands_it() {
