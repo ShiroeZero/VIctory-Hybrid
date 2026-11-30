@@ -303,11 +303,21 @@ $settings.VICTORY_MENU_DLSS = if ($hasSavedDlss -or $settings.VICTORY_DLSS -eq '
 if ($ForceMfg -and $settings.VICTORY_DLSS -eq '1') {
     $mfgDir = Join-Path $env:LOCALAPPDATA 'victory\mfg-unlocker'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'get-mfg-unlocker.ps1') -To $mfgDir
+    $mfgFetchCode = $LASTEXITCODE
     $mfgDll = Join-Path $mfgDir 'MFGUnlocker.dll'
-    if (Test-Path -LiteralPath $mfgDll) {
+    # The downloader can fail while an older or modified DLL is still present.
+    # Fail closed for the pinned managed mod; mere existence is not trust.
+    $mfgExpected = 'A9B1C01727FA72763BEF8F604E44EC165CE1C98272DE00719572B766A11CF28F'
+    $mfgVerified = $false
+    if ($mfgFetchCode -eq 0 -and (Test-Path -LiteralPath $mfgDll -PathType Leaf)) {
+        try { $mfgVerified = (Get-FileHash -LiteralPath $mfgDll -Algorithm SHA256 -ErrorAction Stop).Hash -eq $mfgExpected }
+        catch { Write-Warning "MFG Unlocker integrity check failed: $_" }
+    }
+    if ($mfgVerified) {
         $settings.VICTORY_MFG_UNLOCKER = '1'; $settings.VICTORY_MFG_UNLOCKER_DLL = $mfgDll; $settings.VICTORY_FORCE_MFG_RTX40 = '1'
     } else {
-        Write-Warning 'MFG Unlocker did not arrive: frame generation stays at what the card gives (2x on RTX 40).'
+        $settings.VICTORY_MFG_UNLOCKER = '0'; $settings.VICTORY_MFG_UNLOCKER_DLL = ''; $settings.VICTORY_FORCE_MFG_RTX40 = '0'
+        Write-Warning 'Managed MFG Unlocker not verified; not enabled. Native frame generation remains available.'
     }
 }
 $settings.VICTORY_MENU_FRAMEGEN = if ($settings.VICTORY_FRAMEGEN -eq '1' -or $settings.VICTORY_FSR_FRAMEGEN -eq '1') { [string]$settings.VICTORY_FRAMEGEN_X } else { '0' }
@@ -372,7 +382,7 @@ if ($env:GTA6_ADA_MFG -eq '1') {
 # Switches left over in this window are cleared; path settings and the card stay, as the launcher's KEPT
 # keeps them (apps\victory\src\play.rs; victory.toml gives the paths otherwise). Cleared, VICTORY_HOME sent
 # the preload's and the game's caches to %LOCALAPPDATA% (#751).
-$paths = 'VICTORY_MENU_PAD', 'VICTORY_HOME', 'VICTORY_ADAPTER', 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR', 'VICTORY_STREAMLINE_DIR', 'VICTORY_FIDELITYFX_DIR', 'VICTORY_LOG'
+$paths = 'VICTORY_MENU_PAD', 'VICTORY_HOME', 'VICTORY_ADAPTER', 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR', 'VICTORY_STREAMLINE_DIR', 'VICTORY_FIDELITYFX_DIR', 'VICTORY_LOG', 'VICTORY_BENCH_CSV'
 Get-ChildItem Env:VICTORY_* -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $paths } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
 

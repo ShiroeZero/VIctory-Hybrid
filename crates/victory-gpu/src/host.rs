@@ -773,6 +773,9 @@ fn sweep() {
     #[cfg(feature = "diagnostics")]
     crate::book::check();
     crate::residency::refresh();
+    let video = host().and_then(|h| h.video_memory());
+    crate::residency::update_gpu_pressure(video);
+    recycle::sweep(now, crate::residency::integrated_prefetch_pressure());
     if crate::residency::pressured() {
         if idle_reclaim() {
             crate::list::trim_idle(now);
@@ -783,7 +786,6 @@ fn sweep() {
         send::trim();
     }
     uav_pool::sweep_uav_spare();
-    let video = host().and_then(|h| h.video_memory());
     crate::pool::room(video);
     memory_now(video);
     crate::pipeline::trim_library();
@@ -10217,6 +10219,17 @@ impl HostList {
         wanted: u32,
     ) -> Option<(&'static ID3D12Resource, u32)> {
         let copy = crate::resource::host_copy(resource)?;
+        self.transition_copy(copy, wanted)
+    }
+
+    /// Record state and alias ownership for an exact retained host copy,
+    /// even if its original title object no longer exists. The same list
+    /// state and physical alias tracker rules apply as for transition().
+    pub(crate) fn transition_copy(
+        &self,
+        copy: std::sync::Arc<crate::resource::HostTexture>,
+        wanted: u32,
+    ) -> Option<(&'static ID3D12Resource, u32)> {
         // SAFETY: as in `crate::resource::host_resource`; the list's states
         // hold the copy from here on.
         let texture: &'static ID3D12Resource = unsafe { &*std::ptr::from_ref(&copy.texture) };
@@ -13938,6 +13951,7 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         self.each.add(&self.intervals);
         frame_times_line(&mut self.intervals);
+        let (accepted, status, failed) = (self.budget.accepted, self.budget.status, self.budget.failed);
         self.report_budget();
         static TRACE_MEMORY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
             std::env::var_os("VICTORY_MEMORY_TRACE").is_some_and(|v| v == "1")
@@ -13959,6 +13973,42 @@ impl Meter {
         let fps = frames / elapsed.as_secs_f64();
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         METER_FPS_TENTHS.store((fps * 10.0).round() as u32, Ordering::Relaxed);
+        // Measured base presents and recent successful SDK evaluation, not
+        // settings-file guesses. Emit once per meter interval for log analysis.
+        let console = match crate::console::current() {
+            crate::console::Console::SeriesS => "series-s",
+            crate::console::Console::SeriesX => "series-x",
+        };
+        let (mode, scene, output, _) = crate::streamline::upscaled_lately()
+            .unwrap_or(("unobserved", [0, 0], [0, 0], None));
+        let mode = match mode {
+            "quality" => "quality", "balanced" => "balanced", "performance" => "performance",
+            "ultra performance" => "ultraperformance", "ultra quality" => "ultraquality",
+            "DLAA" => "dlaa", "off" => "off", _ => "unobserved",
+        };
+        let (fg, last) = match crate::streamline::framegen_reading() {
+            crate::streamline::FramegenReading::Off => ("off", -1i64),
+            crate::streamline::FramegenReading::Dlss(None) => ("awaiting", -1),
+            crate::streamline::FramegenReading::Dlss(Some(n)) => ("dlss", i64::from(n)),
+            crate::streamline::FramegenReading::Fsr => ("fsr", -1),
+        };
+        let requested_console = std::env::var("VICTORY_MENU_CONSOLE").unwrap_or_else(|_| "default".into());
+        let requested_dlss = std::env::var("VICTORY_MENU_DLSS").unwrap_or_else(|_| "default".into());
+        // Only known menu tokens can enter the machine-readable line.
+        let requested_console = match requested_console.as_str() {
+            "series-s" => "series-s", "series-x" => "series-x", _ => "default-or-custom"
+        };
+        let requested_dlss = match requested_dlss.as_str() {
+            "quality" => "quality", "balanced" => "balanced", "performance" => "performance",
+            "ultraperformance" => "ultraperformance", "dlaa" => "dlaa", "off" => "off",
+            _ => "default-or-custom"
+        };
+        let world = u8::from(crate::world_since().is_some());
+        tracing::info!(
+            "HYBRID_SAMPLE v=1 world={world} frames={} elapsed_ms={} base_fps={fps:.3} requested_console={requested_console} console={console} requested_dlss={requested_dlss} dlss={mode} scene={}x{} output={}x{} fg={fg} fg_last={last} gpu_pressure={} accepted={accepted} status={status} failed={failed}",
+            self.frames, elapsed.as_millis(), scene[0], scene[1], output[0], output[1],
+            u8::from(crate::residency::integrated_gpu_pressure())
+        );
         let draws = (drawn - self.drawn) as f64 / frames;
         (self.since, self.frames, self.drawn) = (std::time::Instant::now(), 0, drawn);
         // Of a frame, ms preparing submissions and ms waiting for the GPU.
@@ -15578,6 +15628,7 @@ impl Host {
             static BY_ROOM: OnceLock<bool> = OnceLock::new();
             let by_room = *BY_ROOM.get_or_init(|| std::env::var_os("VICTORY_SWEEP_PRESS_BY_ROOM").is_none_or(|v| v != "0"));
             let memory = self.video_memory();
+            crate::residency::update_gpu_pressure(memory);
             let card = if by_room {
                 !crate::resource::room(memory)
             } else {

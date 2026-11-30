@@ -3996,7 +3996,7 @@ impl State {
             && let Some(cap) = texspk_pass_ms()
             && PASS_FRAME.load(Ordering::Relaxed) == frame
         {
-            let max_cap = texspk_cap_ms(cap, vram_budget, room, pressured, catchup && room && !pressured);
+            let max_cap = texspk_cap_ms(cap, vram_budget, room, pressured, catchup && room && !crate::residency::integrated_prefetch_pressure());
             if PASS_FRAME_NANOS.load(Ordering::Relaxed) >= max_cap.saturating_mul(1_000_000) {
                 before(1, || {
                     host.texture_views_remade();
@@ -4091,7 +4091,7 @@ impl State {
         // A backlog (a scene's first minutes: 22,000 slots due, 2-3 minutes of black
         // surfaces at 192 MB a frame) gets three times the bytes and the time until it
         // drains; `VICTORY_TEXTURE_CATCHUP=0` keeps the plain budget.
-        let catchup_active = catchup && on_time >= 1024 && room && !pressured;
+        let catchup_active = catchup && on_time >= 1024 && room && !crate::residency::integrated_prefetch_pressure();
         let (per_frame, span) = if catchup_active { (per_frame * 3, span * 3) } else { (per_frame, span) };
         // A run made early (`State::early_textures`) has a budget of its
         // own: its bytes on top of what the frame has spent so far.
@@ -4433,7 +4433,12 @@ impl State {
             };
             // A view over a texture the host copied into takes its levels
             // from it first (`crate::texture::seed_later`).
-            crate::texture::seed_pending(list, resource);
+            if crate::texture::seed_pending(list, resource) == crate::texture::SeedResult::Deferred {
+                // The source is still pending, or another list is recording
+                // its seed. Do not mark the descriptor slot served.
+                served = false;
+                break;
+            }
             let texture = timed(5, || crate::resource::host_resource(resource));
             if crate::residency::upload_refused() {
                 served = false;
@@ -7446,7 +7451,9 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
             // A view the title placed, in another format, in the memory of
             // a texture the host writes: that texture's texels, copied on
             // the host (title memory does not have them).
-            crate::texture::seed_pending(list, *resource as This);
+            if crate::texture::seed_pending(list, *resource as This) == crate::texture::SeedResult::Deferred {
+                crate::residency::note_staging_deferred();
+            }
             let aliased = crate::resource::alias_of(*resource as This)
                 .is_some_and(|source| crate::texture::alias(list, *resource as This, source.get()));
             if !aliased

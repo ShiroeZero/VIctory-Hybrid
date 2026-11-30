@@ -2515,9 +2515,9 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         let camera = camera.planes_in_order();
         let constants = camera.constants(plan.asked.jitter, plan.asked.mvec);
         // SAFETY: constants for this frame and viewport.
-        let code = unsafe { (sl.set_constants)(&constants, token, &viewport) };
-        if code != 0 {
-            once!(warn, "frame generation: slSetConstants: {} ({code})", abi::result_name(code));
+        let constants_code = unsafe { (sl.set_constants)(&constants, token, &viewport) };
+        if constants_code != 0 {
+            once!(warn, "frame generation: slSetConstants: {} ({constants_code})", abi::result_name(constants_code));
         }
         let mut resources = vec![
             (depth.tagged(), abi::BUFFER_DEPTH, camera.render),
@@ -2568,7 +2568,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         );
         // A movie plane was recorded for this present: the tags are kept in
         // step, but generation must not interpolate the black bars.
-        if video { false } else { code == 0 }
+        fg_inputs_ready(constants_code, code, video)
     } else {
         if calls.framegen_on {
             // No upscaling this frame (a menu, a load): what was tagged may
@@ -3793,4 +3793,19 @@ mod framegen_tests {
         assert_eq!(resolve_generated(4, 1, 1), 4, "Non-zero error code preserves asked multiplier");
         assert_eq!(resolve_generated(5, 0, 0), 5, "Zero max from driver falls back to asked multiplier");
     }
+}
+
+// Streamline requires valid constants AND tags for the same token. A successful
+// tag call must never hide a preceding failed constants call.
+fn fg_inputs_ready(constants_code: i32, tags_code: i32, video: bool) -> bool {
+    !video && constants_code == 0 && tags_code == 0
+}
+
+#[test]
+fn hybrid_fg_requires_successful_constants_and_tags() {
+    assert!(fg_inputs_ready(0, 0, false));
+    assert!(!fg_inputs_ready(1, 0, false));
+    assert!(!fg_inputs_ready(0, 1, false));
+    assert!(!fg_inputs_ready(1, 1, false));
+    assert!(!fg_inputs_ready(0, 0, true));
 }

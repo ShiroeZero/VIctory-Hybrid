@@ -397,6 +397,12 @@ pub(crate) fn section_gone(section: usize) {
 }
 
 fn create_tier2_heap(device: &ID3D12Device, size: u64) -> Option<ID3D12Heap> {
+    // The console's physical page pool is not extra VRAM on a discrete PC.
+    // Reusing an existing heap needs no new admission, but every new
+    // physical chunk (including overflow padding) must obey the host budget.
+    if !crate::resource::hybrid_texture_growth_allowed(size) {
+        return None;
+    }
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: size,
         Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
@@ -414,6 +420,7 @@ fn create_tier2_heap(device: &ID3D12Device, size: u64) -> Option<ID3D12Heap> {
     }
     let heap = heap?;
     if let Err(e) = crate::host::resident(device, &heap).and_then(|()| crate::host::mapped(device)) {
+        crate::residency::allocation_error(&e);
         tracing::warn!(error = %e, "alias_rt: heap chunk failed residency");
         return None;
     }
@@ -467,10 +474,12 @@ fn ensure_chunks(
             added_bytes += CHUNK_BYTES;
         }
     }
-    drop(st);
+    // Publish accounting while the section is still registered. Otherwise
+    // section_gone can subtract the new chunks before their bytes were added.
     if added_bytes > 0 {
         STATS[ST_PHYSICAL].fetch_add(added_bytes, Ordering::Relaxed);
     }
+    drop(st);
     Some(out)
 }
 

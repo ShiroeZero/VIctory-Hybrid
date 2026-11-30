@@ -1595,6 +1595,12 @@ pub(crate) struct Held(This);
 
 #[cfg(windows)]
 impl Held {
+    /// Pin a texture while a registry lock guarantees its storage still exists.
+    /// The caller must drop the registry lock before dropping this guard.
+    pub(crate) fn pin_registered(this: This) -> Option<Self> {
+        crate::object::add_ref_alive(this).then(|| Self(this))
+    }
+
     /// The texture the handle keeps alive.
     pub(crate) fn get(&self) -> This {
         self.0
@@ -5015,7 +5021,7 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
     if placed_copied()
         && let Some(source) = crate::texture::host_written_block_like(address, desc)
     {
-        crate::texture::seed_later(out as This, source);
+        crate::texture::seed_later(out as This, source.get());
     }
     crate::texture::placed_in_host_written(address, desc);
     placed_inside_target(address, out);

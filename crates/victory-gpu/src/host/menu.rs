@@ -712,9 +712,12 @@ fn fps_line() -> Option<String> {
     if fps <= 0.0 {
         return None;
     }
-    Some(match crate::streamline::shown_per_frame() {
-        1 => format!("FPS: {fps:.1}"),
-        per => format!("FPS: {fps:.1}  FG: {:.1}", fps * f64::from(per)),
+    use crate::streamline::FramegenReading;
+    Some(match crate::streamline::framegen_reading() {
+        FramegenReading::Off => format!("FPS: {fps:.1}"),
+        FramegenReading::Dlss(None) => format!("FPS: {fps:.1}  FG WAIT"),
+        FramegenReading::Dlss(Some(per)) => format!("FPS: {fps:.1}  FG LAST: {per}"),
+        FramegenReading::Fsr => format!("FPS: {fps:.1}  FSR FG ON"),
     })
 }
 

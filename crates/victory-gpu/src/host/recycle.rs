@@ -36,6 +36,42 @@ const LARGEST: u64 = 16 << 20;
 const MOST: u64 = 1 << 30;
 /// Unheld this long: let go.
 const IDLE_MS: u64 = 30_000;
+const PRESSURE_IDLE_MS: u64 = 1_000;
+
+fn can_release(unheld_since: u64, now: u64, pressure: bool) -> bool {
+    unheld_since != 0 && now.saturating_sub(unheld_since) >=
+        if pressure { PRESSURE_IDLE_MS } else { IDLE_MS }
+}
+
+/// Run even if no new allocations take from this pool. Never reclaim a
+/// referenced buffer or bypass the existing rest period. Release COM
+/// objects outside the pool lock to avoid holding it in driver code.
+pub(crate) fn sweep(now: u64, pressure: bool) {
+    if !on() { return; }
+    for (kind, pool) in POOLS.iter().enumerate() {
+        let mut released = Vec::new();
+        {
+            let mut pool = pool.lock().unwrap_or_else(|e| e.into_inner());
+            let mut i = 0;
+            while i < pool.kept.len() {
+                let k = &mut pool.kept[i];
+                if super::references(&k.buffer) > 1 {
+                    k.unheld_since = 0;
+                } else if k.unheld_since == 0 {
+                    k.unheld_since = now;
+                } else if can_release(k.unheld_since, now, pressure) {
+                    let gone = pool.kept.swap_remove(i);
+                    pool.bytes = pool.bytes.saturating_sub(gone.class);
+                    COUNTS[kind][3].fetch_add(1, Relaxed);
+                    released.push(gone);
+                    continue;
+                }
+                i += 1;
+            }
+        }
+        drop(released);
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
@@ -113,7 +149,7 @@ pub(crate) fn take(kind: Kind, class: u64) -> Option<(ID3D12Resource, *mut u8)> 
 /// A buffer just made of `class` bytes: kept, if there is room.
 pub(crate) fn keep(kind: Kind, class: u64, buffer: &ID3D12Resource, data: *mut u8) {
     let mut pool = POOLS[kind as usize].lock().unwrap_or_else(|e| e.into_inner());
-    if pool.bytes + class > MOST {
+    if crate::residency::integrated_prefetch_pressure() || pool.bytes.saturating_add(class) > MOST {
         COUNTS[kind as usize][2].fetch_add(1, Relaxed);
         return;
     }
@@ -139,7 +175,17 @@ fn say(kind: Kind) {
 
 #[cfg(test)]
 mod tests {
-    use super::class;
+    use super::{class, can_release};
+
+    #[test]
+    fn hybrid_recycle_only_releases_rested_unheld_buffers() {
+        assert!(!can_release(0, 50_000, true));
+        assert!(!can_release(1000, 1999, true));
+        assert!(can_release(1000, 2000, true));
+        assert!(!can_release(1000, 2000, false));
+        assert!(can_release(1000, 31000, false));
+        assert!(!can_release(3000, 1000, true));
+    }
 
     #[test]
     fn sizes_go_to_powers_of_two_from_64_kib() {
