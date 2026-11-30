@@ -5021,7 +5021,7 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
     if placed_copied()
         && let Some(source) = crate::texture::host_written_block_like(address, desc)
     {
-        crate::texture::seed_later(out as This, source);
+        crate::texture::seed_later(out as This, source.get());
     }
     crate::texture::placed_in_host_written(address, desc);
     placed_inside_target(address, out);
