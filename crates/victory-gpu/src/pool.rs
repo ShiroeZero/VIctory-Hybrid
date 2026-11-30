@@ -53,7 +53,9 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
     let texture_limit = if crate::resource::hybrid_vram_guard_on() && memory.is_some_and(|[budget, used, ..]| budget != 0 && budget <= (12 << 30) && used >= budget) {
         0 // release only empty, rested blocks; the pool's lifetime rules still apply
     } else { texture_spares(memory, limit, spare_scale().then(ahead)) };
-    let texture_limit = hybrid_empty_block_limit(memory, texture_limit, pressure);
+    let texture_limit = if crate::resource::hybrid_vram_guard_on() {
+        hybrid_empty_block_limit(memory, texture_limit, pressure)
+    } else { texture_limit };
     SPARES.store(texture_limit, Ordering::Relaxed);
     let critical = crate::residency::critical_commit();
     let (staging_limit, buffers_limit) = host_spares(limit, pressure, host_low, critical);
