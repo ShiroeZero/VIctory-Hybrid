@@ -4029,7 +4029,7 @@ impl State {
         });
         // And with room, the textures whose upload left a held level
         // without the card's memory are uploaded again.
-        if room {
+        if room || crate::tiles::reusable_tiles() {
             before(0, || host.texture_slots_waiting(frame));
         }
         // (And what the queue knew of each, `known`: see `Tells`.)
