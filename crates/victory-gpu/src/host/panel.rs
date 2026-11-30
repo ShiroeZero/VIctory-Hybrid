@@ -964,7 +964,7 @@ mod tests {
         assert_eq!(generated(27.5, Dlss(Some(0))), "FRAME GEN ON  LAST PRESENT 0");
         assert_eq!(generated(27.5, Dlss(Some(1))), "FRAME GEN ON  LAST PRESENT 1");
         assert_eq!(generated(27.5, Dlss(Some(2))), "FRAME GEN ON  LAST PRESENT 2");
-        assert_eq!(generated(27.5, Fsr), "FSR 3 FRAME GEN ON  TARGET 2X");
+        assert_eq!(generated(27.5, Fsr), "FSR FRAME GEN ON  FPS UNMEASURED");
         assert!(generated(999.9, Dlss(Some(6))).len() <= COLUMNS as usize);
     }
 
