@@ -860,7 +860,7 @@ static SEEDS: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
 /// A title texture the host copied into at `address` whose levels a view
 /// with description words `desc` can take: the same width, height and
 /// layers, the same bytes per element or block, no fewer levels.
-pub(crate) fn host_written_block_like(address: u64, desc: &[u32; 14]) -> Option<This> {
+pub(crate) fn host_written_block_like(address: u64, desc: &[u32; 14]) -> Option<crate::resource::Held> {
     let map = HOST_WRITTEN_AT.lock().unwrap_or_else(|e| e.into_inner());
     let &(_, width, height, layers_levels, format, resource) = map.get(&address)?;
     let block = |f: u32| crate::resource::element(crate::resource::pc_format(f));
@@ -870,7 +870,8 @@ pub(crate) fn host_written_block_like(address: u64, desc: &[u32; 14]) -> Option<
         && (1..=layers_levels >> 16).contains(&(desc[7] >> 16))
         && block(desc[8]).is_some()
         && block(desc[8]) == block(format))
-    .then_some(resource as This)
+    .then(|| crate::resource::Held::pin_registered(resource as This))
+    .flatten()
 }
 
 /// View resource `view` takes its levels from `source` at its first use, and
