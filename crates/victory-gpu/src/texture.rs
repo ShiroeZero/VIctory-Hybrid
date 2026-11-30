@@ -664,8 +664,28 @@ fn with_read<R>(size: usize, f: impl FnOnce(&mut [u8]) -> R) -> R {
         if read.len() < size {
             read.resize(size, 0);
         }
-        f(&mut read[..size])
+        let result = f(&mut read[..size]);
+        // Scratch is thread-local and never borrowed by an in-flight list.
+        // Under host pressure release oversized buffers after a small read,
+        // not on every large read (which would cause allocation churn).
+        if hybrid_trim_read_scratch(read.capacity(), size, crate::residency::pressured()) {
+            read.truncate(size);
+            read.shrink_to(size.max(4 << 20));
+        }
+        result
     })
+}
+
+fn hybrid_trim_read_scratch(capacity: usize, used: usize, pressure: bool) -> bool {
+    pressure && capacity >= 16 << 20 && used <= capacity / 4
+}
+
+#[test]
+fn hybrid_scratch_trim_only_under_pressure_after_small_read() {
+    assert!(hybrid_trim_read_scratch(64 << 20, 4 << 20, true));
+    assert!(!hybrid_trim_read_scratch(64 << 20, 32 << 20, true));
+    assert!(!hybrid_trim_read_scratch(64 << 20, 4 << 20, false));
+    assert!(!hybrid_trim_read_scratch(8 << 20, 1 << 20, true));
 }
 
 /// Whether a texture all of whose memory is mapped is read through the
