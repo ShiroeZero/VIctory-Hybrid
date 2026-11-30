@@ -886,17 +886,16 @@ pub(crate) fn seed_later(view: This, source: This) {
 /// now, through a buffer (the formats differ: a BC3 texture's blocks read as
 /// BC7). Whether something was recorded.
 pub(crate) fn seed_pending(list: &HostList, view: This) -> bool {
-    let source = {
+    let source_held = {
         let mut seeds = SEEDS.lock().unwrap_or_else(|e| e.into_inner());
         let Some(seeds) = seeds.as_mut() else { return false };
-        if seeds.is_empty() {
-            return false;
-        }
-        match seeds.remove(&(view as usize)) {
-            Some(s) => s as This,
-            None => return false,
-        }
+        let Some(source) = seeds.remove(&(view as usize)) else { return false };
+        // Resource::drop removes this registry entry before freeing storage.
+        // Pin under its lock, but never drop the pin while holding the lock.
+        let Some(held) = crate::resource::Held::pin_registered(source as This) else { return false };
+        held
     };
+    let source = source_held.get();
     const COPY_DEST: u32 = 0x400;
     const COPY_SOURCE: u32 = 0x800;
     crate::resource::want_level(view, 0);
@@ -935,7 +934,14 @@ pub(crate) fn seed_pending(list: &HostList, view: This) -> bool {
             at += u64::from(fa.RowPitch) * u64::from(rows) * u64::from(fa.Depth.max(1));
         }
     }
-    let Some(buffer) = host.uav_buffer(at.max(512)) else { return false };
+    let Some(buffer) = host.uav_buffer(at.max(512)) else {
+        // A temporary allocation failure must not consume a pending seed.
+        // A newer registration wins; the held source is still alive here.
+        SEEDS.lock().unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .entry(view as usize).or_insert(source as usize);
+        return false;
+    };
     list.keep(&buffer);
     crate::list::ensure_state(list, source, COPY_SOURCE);
     crate::list::ensure_state(list, view, COPY_DEST);
