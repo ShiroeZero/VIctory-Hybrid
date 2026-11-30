@@ -1814,7 +1814,8 @@ fn decode_bc6(src: &[u8], dst: &mut [u8], t: &Tables) -> Result<(), Error> {
 mod tests {
     use super::*;
 
-    // Original reference implementation kept verbatim as a bit-exact test oracle.
+    // Original reference reconstruction kept as a bit-exact test oracle.
+    // Its dictionary input layout follows the documented upstream correction.
     mod ref_oracle {
         use super::*;
 
@@ -1940,9 +1941,13 @@ mod tests {
                             bits: [r.u8(), r.u8()],
                             ..Default::default()
                         };
-                        r.u16();
-                        for v in &mut ix.ix.as_flattened_mut()[..31] {
-                            *v = r.u16() as i16;
+                        // The upstream dictionary-layout correction (f9de61c)
+                        // applies to the oracle's input too: no skipped word.
+                        // Keep reconstruction and packing independent.
+                        for row in &mut ix.ix {
+                            for v in row {
+                                *v = r.u16() as i16;
+                            }
                         }
                         (ep, ix)
                     })
@@ -3702,6 +3707,32 @@ mod tests {
             n += 1;
         }
         assert!(n > 0);
+    }
+
+    /// The final table section is 255 BC7 records of 116 bytes.
+    /// A synthetic record distinguishes the index-width word from the first
+    /// index and checks both ends of each set against explicit expected values.
+    #[test]
+    fn bc7_dictionary_word_positions() {
+        const RECORD: usize = 50 + 66;
+        let mut raw = tables();
+        let start = TABLES_SIZE - DICTIONARY * RECORD;
+        raw[start + 50..start + 52].copy_from_slice(&[4, 0]);
+        for i in 0..32usize {
+            let at = start + 52 + 2 * i;
+            raw[at..at + 2].copy_from_slice(&((i as i16) - 8).to_le_bytes());
+        }
+        let fast = Tables::parse(&raw).unwrap();
+        let reference = ref_oracle::RefTables::parse(&raw).unwrap();
+        for ix in [&fast.bc7[0].1, &reference.bc7[0].1] {
+            assert_eq!(ix.bits, [4, 0]);
+            assert_eq!(ix.ix[0][0], -8);
+            assert_eq!(ix.ix[0][15], 7);
+            assert_eq!(ix.ix[1][0], 8);
+            assert_eq!(ix.ix[1][15], 23);
+        }
+        assert_eq!(fast.bc7[1].1.ix, [[0; 16]; 2]);
+        assert_eq!(reference.bc7[1].1.ix, [[0; 16]; 2]);
     }
 
     /// Dictionary entries as Microsoft's decoder reads them (checked against
