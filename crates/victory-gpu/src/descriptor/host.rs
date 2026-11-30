@@ -631,7 +631,7 @@ fn record_key(handle: u64) -> u64 {
 /// room, or no heap could be had), and when (`crate::host::moment`). A
 /// texture pass makes their slots due again once the card has room
 /// ([`HostHeap::texture_slots_waiting`]).
-static WAITING: Mutex<std::collections::BTreeMap<u64, u64>> = Mutex::new(std::collections::BTreeMap::new());
+static WAITING: Mutex<std::collections::BTreeMap<u64, (u64, u32)>> = Mutex::new(std::collections::BTreeMap::new());
 
 /// The last upload of the placed texture at `start` left a held level
 /// without tiles. A texture picked by index is uploaded once and then
@@ -640,8 +640,8 @@ static WAITING: Mutex<std::collections::BTreeMap<u64, u64>> = Mutex::new(std::co
 /// blurred, or black if no level had tiles) for as long as the title left
 /// its memory alone, where a texture refused for want of room is tried
 /// again.
-pub(crate) fn levels_waiting(start: u64) {
-    WAITING.lock().unwrap_or_else(|e| e.into_inner()).insert(start, crate::host::moment());
+pub(crate) fn levels_waiting(start: u64, coarse_tiles: u32) {
+    WAITING.lock().unwrap_or_else(|e| e.into_inner()).insert(start, (crate::host::moment(), coarse_tiles));
 }
 
 /// Placed textures (by the start of their memory) filled while the runtime
@@ -3777,10 +3777,13 @@ impl HostHeap {
     /// to their draws (`texture.rs` `upload` asks again for those). Returns
     /// how many slots it made due.
     /// shortcut: kept in one place for all heaps, as the starts below.
-    pub(crate) fn texture_slots_waiting(&self, frame: u64) -> usize {
+    pub(crate) fn texture_slots_waiting(&self, frame: u64, room: bool) -> usize {
         if self.sampler {
             return 0;
         }
+        let all = room || crate::tiles::reusable_tiles();
+        let coarse = !all && crate::tiles::coarse_tiles_available();
+        if !all && !coarse { return 0; }
         let starts: Vec<u64> = {
             let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
             if waiting.is_empty() {
@@ -3788,7 +3791,7 @@ impl HostHeap {
             }
             let starts: Vec<u64> = waiting
                 .iter()
-                .filter(|&(_, &since)| crate::host::long_ago(since, 1000, 2))
+                .filter(|&(_, &(since, tiles))| (all || (coarse && tiles != 0)) && crate::host::long_ago(since, 1000, 2))
                 .map(|(&start, _)| start)
                 .take(Self::WAITING_A_PASS)
                 .collect();
