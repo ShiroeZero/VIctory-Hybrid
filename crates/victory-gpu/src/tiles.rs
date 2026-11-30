@@ -159,7 +159,7 @@ static POOL: Mutex<Vec<Option<Heap>>> = Mutex::new(Vec::new());
 
 /// Existing backing can be reused without allocating another GPU heap.
 pub(crate) fn reusable_tiles() -> bool {
-    if !pressure_reuse() {
+    if !pressure_reuse() && !coarse_recovery() {
         return false;
     }
     POOL.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().any(|h| h.free_tiles() != 0)
@@ -170,6 +170,28 @@ pub(crate) fn reusable_tiles() -> bool {
 fn pressure_reuse() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_HYBRID_TILE_REUSE").is_some_and(|v| v == "1"))
+}
+
+/// Default recovery is limited to a missing, fully held coarse tail.
+/// Explicitly disabling it restores the strict pressure policy.
+fn coarse_recovery() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_HYBRID_COARSE_RECOVERY").is_none_or(|v| v != "0"))
+}
+
+/// Only the group containing the coarsest mip, all of whose bytes are held,
+/// and at most 1 MiB of already committed backing.
+fn coarse_candidate(held: u32, group: u32, tiles: u32, shown: bool, card: u32) -> bool {
+    !shown && card == 0 && group != 0 && held & group == group && (1..=16).contains(&tiles)
+}
+
+#[test]
+fn hybrid_coarse_recovery_requires_complete_tail() {
+    assert!(coarse_candidate(0b1110, 0b1100, 2, false, 0));
+    assert!(!coarse_candidate(0b1000, 0b1100, 2, false, 0));
+    assert!(!coarse_candidate(0b1110, 0b1100, 17, false, 0));
+    assert!(!coarse_candidate(0b1110, 0b1100, 2, true, 0));
+    assert!(!coarse_candidate(0b1110, 0b1100, 2, false, 1));
 }
 
 /// `count` tiles of one heap, in as many runs as it takes, the lowest free
@@ -403,7 +425,7 @@ impl Tiled {
     /// the level would stay empty until the title writes the texture.
     pub(crate) fn uploaded(&self, texture: &ID3D12Resource, held: u32, room: bool) -> (bool, bool) {
         match host() {
-            Some(host) => self.uploaded_on(host.queue(), &host.device, texture, held, room, pressure_reuse()),
+            Some(host) => self.uploaded_policy(host.queue(), &host.device, texture, held, room, pressure_reuse(), coarse_recovery() && crate::resource::coarse_recovery_allowed()),
             None => (false, false),
         }
     }
@@ -420,6 +442,19 @@ impl Tiled {
         room: bool,
         reuse: bool,
     ) -> (bool, bool) {
+        self.uploaded_policy(queue, device, texture, held, room, reuse, false)
+    }
+
+    fn uploaded_policy(
+        &self,
+        queue: &ID3D12CommandQueue,
+        device: &ID3D12Device,
+        texture: &ID3D12Resource,
+        held: u32,
+        room: bool,
+        reuse: bool,
+        coarse: bool,
+    ) -> (bool, bool) {
         let held = held & self.every_level();
         let mut given = self.given.lock().unwrap_or_else(|e| e.into_inner());
         self.held.store(held, Ordering::Relaxed);
@@ -427,7 +462,15 @@ impl Tiled {
         let named = held | card;
         // The levels the card itself writes are few and are not kept
         // waiting: a write of the card's into no memory is lost.
-        let may = if room || reuse { named } else { card };
+        let mut may = if room || reuse { named } else { card };
+        if !room && !reuse && coarse && self.levels != 0 {
+            let last = self.levels - 1;
+            let group = self.with_level(last);
+            let tiles = self.standard.get(last as usize).copied().unwrap_or(self.packed);
+            if coarse_candidate(held, group, tiles, self.first_shown().is_some(), card) {
+                may |= group;
+            }
+        }
         let growth = if room { named } else { card };
         let changed = self.give_locked(&mut given, queue, device, texture, named, may, growth, true);
         let missing = self.without_locked(&given, named) != 0;
