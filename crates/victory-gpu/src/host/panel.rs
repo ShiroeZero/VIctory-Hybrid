@@ -297,15 +297,15 @@ fn pc_lines(pc: Pc) -> [String; 2] {
 const LEGEND: &str = "GRAPHS 2 MIN: FPS/60 CPU RAM/PC VRAM";
 
 /// Show the applied mode and, when the backend reports it, the last present count.
-fn generated(fps: f64, reading: crate::streamline::FramegenReading) -> String {
+fn generated(_fps: f64, reading: crate::streamline::FramegenReading) -> String {
     use crate::streamline::FramegenReading;
     match reading {
         FramegenReading::Off => "FRAME GEN OFF".to_owned(),
         FramegenReading::Dlss(None) => "FRAME GEN ON  WAITING FOR PRESENT".to_owned(),
         FramegenReading::Dlss(Some(per)) => {
-            format!("FRAME GEN ON {per}X  SHOWN {:.1} FPS", fps * f64::from(per))
+            format!("FRAME GEN ON  LAST PRESENT {per}")
         }
-        FramegenReading::Fsr => "FSR 3 FRAME GEN ON  TARGET 2X".to_owned(),
+        FramegenReading::Fsr => "FSR FRAME GEN ON  FPS UNMEASURED".to_owned(),
     }
 }
 
@@ -961,9 +961,9 @@ mod tests {
         use crate::streamline::FramegenReading::*;
         assert_eq!(generated(27.5, Off), "FRAME GEN OFF");
         assert_eq!(generated(27.5, Dlss(None)), "FRAME GEN ON  WAITING FOR PRESENT");
-        assert_eq!(generated(27.5, Dlss(Some(0))), "FRAME GEN ON 0X  SHOWN 0.0 FPS");
-        assert_eq!(generated(27.5, Dlss(Some(1))), "FRAME GEN ON 1X  SHOWN 27.5 FPS");
-        assert_eq!(generated(27.5, Dlss(Some(2))), "FRAME GEN ON 2X  SHOWN 55.0 FPS");
+        assert_eq!(generated(27.5, Dlss(Some(0))), "FRAME GEN ON  LAST PRESENT 0");
+        assert_eq!(generated(27.5, Dlss(Some(1))), "FRAME GEN ON  LAST PRESENT 1");
+        assert_eq!(generated(27.5, Dlss(Some(2))), "FRAME GEN ON  LAST PRESENT 2");
         assert_eq!(generated(27.5, Fsr), "FSR 3 FRAME GEN ON  TARGET 2X");
         assert!(generated(999.9, Dlss(Some(6))).len() <= COLUMNS as usize);
     }
