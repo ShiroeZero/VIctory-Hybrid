@@ -13967,6 +13967,11 @@ impl Meter {
         };
         let (mode, scene, output, _) = crate::streamline::upscaled_lately()
             .unwrap_or(("unobserved", [0, 0], [0, 0], None));
+        let mode = match mode {
+            "quality" => "quality", "balanced" => "balanced", "performance" => "performance",
+            "ultra performance" => "ultraperformance", "ultra quality" => "ultraquality",
+            "DLAA" => "dlaa", "off" => "off", _ => "unobserved",
+        };
         let (fg, last) = match crate::streamline::framegen_reading() {
             crate::streamline::FramegenReading::Off => ("off", -1i64),
             crate::streamline::FramegenReading::Dlss(None) => ("awaiting", -1),
