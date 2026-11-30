@@ -207,3 +207,6 @@ One update addressing several subsystems, not a claim of a complete rendering fi
 
 ## Resident SRV selection — 30 November 2026
 Research: fxceless/victory-fork PR #1031 and follow-up #1210; issue #923. Hybrid already contains depth bounds and first-fill fallback. This independently adapted change tracks the initialized resident mask and selects a contiguous SRV window respecting resource-coordinate LOD clamp; any mask change triggers existing descriptor refresh. No heap cap, cache or profile changes. Empty masks still use existing fallback; gameplay and GPU readback remain unverified. Source references: https://github.com/fxceless/victory-fork/pull/1031 and https://github.com/fxceless/victory-fork/pull/1210 .
+
+## Combined rendering package
+- Added streamed tiled heap budget guard, pressure-aware thread-local scratch release, and default existing table-safe slot eviction for <=8 GiB budget. Indexed/unknown bindings remain excluded. F2 untouched per user request. Existing BC7 bake alias/copy support and held-level reduction were inspected; no duplicate import. No general forced mip-drop, shader alpha rewrite, or unsafe indexed eviction: source/hardware evidence insufficient. Actual gameplay remains necessary.
