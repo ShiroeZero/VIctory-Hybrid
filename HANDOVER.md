@@ -1,3 +1,11 @@
+# Integrated runtime candidate — 30 Nov 2026
+
+Base 066967a (PR #13). A correlated GPU/host pressure state with hysteresis now limits speculative catch-up and feeds the existing adaptive compile gate. It uses the existing sweep's DXGI sample and separate physical RAM threshold; no required-bake changes, no new eviction, no hard VRAM cap change. Opt out with VICTORY_HYBRID_INTEGRATED_PRESSURE=0. The state is sampled on the normal sweep path; custom very-short sweep settings can bypass this sampling. Test covers unknown samples and thresholds.
+
+HYBRID_SAMPLE v=1 records base present count/time, world heuristic, launcher-requested console/DLSS, observed console and recent successful DLSS mode/render/output, latest SDK FG evidence, and correlated pressure state. No observation is not a failed setting. F1/F3 avoid extrapolated shown FPS; F2 untouched. CSV benchmark path is preserved through the launcher environment cleanup. Existing frame CSV writes create-new and records native intervals only. Managed MFG downloader's success and pinned SHA256 are checked again before enabling; explicit third-party DLL paths still require independent trust verification, no guarantee against file substitution after check.
+
+VIC-GUI companion candidate 0.7.1 reads selected logs and captures/analyzes native frame CSV without changing settings or cache. Windows CI and real GPU testing remain required. Full end-to-end unified memory deduplication, bindless-safe resource reclamation, shader/PSO profiling, submission and FG input/latency correctness, full requested/effective graphics coverage (RT, texture settings etc.), and long-session benchmarks are not completed by this change. Do not merge before CI; do not claim FPS improvement or complete overhaul. No forced preload, save/cache changes, or modified SDK.
+
 # Audit hardening candidate — 30 November 2026 WIB
 
 Base main c1cdeaf7edc7d8671efdbe037e1bfc2078792925 (PR #12, combined rendering overhaul). Retain its contiguous initialized SRV window, conservative table-safe eviction, tiled heap guard and pressure-aware scratch release. No new broad bindless eviction, no raised memory caps, no forced preload, no F2 changes, no cache/save/SDK modifications.
