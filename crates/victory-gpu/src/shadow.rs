@@ -8387,12 +8387,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
             note(shadow);
             return Some(shadow.clone());
         }
-    } else if {
-        // Adapted from Project-507 (507kaz, aaabb05); only for the two
-        // existing special-window paths. Recheck misses under the write lock.
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("VICTORY_HYBRID_SHARED_LOOKUPS").is_some_and(|v| v == "1"))
-    } {
+    } else if shared_special_window_lookups() {
         let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
         let there = map.range((cell, 0)..=(address, u64::MAX)).map(|(key, _)| *key);
         let key = if unsized_ask && tails() {
@@ -9993,3 +9988,10 @@ mod arena_card_tests {
 
 #[cfg(test)]
 mod file_backing_tests;
+
+// Adapted from Project-507 (507kaz, aaabb05); only for the two
+// existing special-window paths. Recheck misses under the write lock.
+fn shared_special_window_lookups() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_HYBRID_SHARED_LOOKUPS").is_some_and(|v| v == "1"))
+}
