@@ -318,6 +318,7 @@ pub(crate) struct Tiled {
     /// is held or was written by the card and has tiles (`u32::MAX`: none
     /// yet).
     shown: AtomicU32,
+    resident: AtomicU32,
     /// The levels held at the last upload (a bit a level).
     held: AtomicU32,
     /// The levels the card itself wrote, in lists submitted so far.
@@ -408,6 +409,7 @@ impl Tiled {
             levels,
             full,
             shown: AtomicU32::new(u32::MAX),
+            resident: AtomicU32::new(0),
             held: AtomicU32::new(0),
             card: AtomicU32::new(0),
             claimed: AtomicU32::new(0),
@@ -705,7 +707,11 @@ impl Tiled {
         } else {
             (0..self.levels).find(|&level| has(level) && with_tiles(level)).unwrap_or(u32::MAX)
         };
-        self.shown.swap(shown, Ordering::Relaxed) != shown
+        let resident = (0..self.levels).fold(0u32, |mask, level| {
+            if has(level) && with_tiles(level) { mask | (1 << level) } else { mask }
+        });
+        let changed = self.resident.swap(resident, Ordering::Release) != resident;
+        (self.shown.swap(shown, Ordering::Relaxed) != shown) || changed
     }
 
     /// Size of the missing coarse group, if it is eligible for recovery.
@@ -731,6 +737,11 @@ impl Tiled {
     pub(crate) fn first_shown(&self) -> Option<u32> {
         let shown = self.shown.load(Ordering::Relaxed);
         (shown != u32::MAX).then_some(shown)
+    }
+
+    /// Initialized, backed levels in resource mip coordinates.
+    pub(crate) fn resident_levels(&self) -> u32 {
+        self.resident.load(Ordering::Acquire)
     }
 
     /// Whether level `level` has tiles.
@@ -812,6 +823,67 @@ pub(crate) fn show_from(desc: &mut D3D12_SHADER_RESOURCE_VIEW_DESC, first: u32, 
         }
         _ => {}
     }
+}
+
+/// Select a contiguous initialized run. Preserve the resource-coordinate
+/// minimum LOD; never select a run entirely below that minimum. Prefer
+/// overlap with the requested range, then a coarser fallback, then a finer
+/// fallback that still honors the minimum. None leaves the original view.
+fn resident_window(mask: u32, levels: u32, most: u32, mips: u32, clamp: f32) -> Option<(u32, u32)> {
+    let levels = levels.min(32);
+    if levels == 0 || most >= levels || mips == 0 || !clamp.is_finite() { return None; }
+    let min = clamp.max(0.0).ceil() as u32;
+    if min >= levels { return None; }
+    let end = most.saturating_add(mips).min(levels);
+    let mut best: Option<((u32, u32), (u32, u32))> = None;
+    let mut i = 0;
+    while i < levels {
+        if mask & (1 << i) == 0 { i += 1; continue; }
+        let start = i;
+        while i < levels && mask & (1 << i) != 0 { i += 1; }
+        if i <= min { continue; }
+        let a = start.max(most);
+        let b = i.min(end);
+        let (score, window) = if a < b && b > min {
+            ((0, a), (a, b - a))
+        } else if start >= end || start > min.max(most) {
+            ((1, start), (start, i - start))
+        } else {
+            ((2, levels - i), (start, i - start))
+        };
+        if best.as_ref().is_none_or(|(old, _)| score < *old) { best = Some((score, window)); }
+    }
+    best.map(|(_, window)| window)
+}
+
+pub(crate) fn show_resident(desc: &mut D3D12_SHADER_RESOURCE_VIEW_DESC, mask: u32, levels: u32) {
+    let adjust = |most: &mut u32, mips: &mut u32, clamp: f32| {
+        if let Some((first, count)) = resident_window(mask, levels, *most, *mips, clamp) {
+            *most = first;
+            *mips = count;
+        }
+    };
+    match desc.ViewDimension {
+        D3D12_SRV_DIMENSION_TEXTURE2D => {
+            let view = unsafe { &mut desc.Anonymous.Texture2D };
+            adjust(&mut view.MostDetailedMip, &mut view.MipLevels, view.ResourceMinLODClamp);
+        }
+        D3D12_SRV_DIMENSION_TEXTURE2DARRAY => {
+            let view = unsafe { &mut desc.Anonymous.Texture2DArray };
+            adjust(&mut view.MostDetailedMip, &mut view.MipLevels, view.ResourceMinLODClamp);
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn hybrid_resident_window_respects_holes_and_resource_clamp() {
+    assert_eq!(resident_window(0b1010, 4, 0, 4, 3.0), Some((3, 1)));
+    assert_eq!(resident_window(0b0110, 4, 0, 4, 0.0), Some((1, 2)));
+    assert_eq!(resident_window(0b1100, 4, 0, 1, 0.0), Some((2, 2)));
+    assert_eq!(resident_window(0b0010, 4, 3, 1, 0.0), Some((1, 1)));
+    assert_eq!(resident_window(0b0010, 4, 0, 4, 3.0), None);
+    assert_eq!(resident_window(0, 4, 0, 4, 0.0), None);
 }
 
 /// For the log, with the texture queue's line: what this saves, and what
@@ -1713,6 +1785,7 @@ void look() {
                 runs: Vec::new(),
             }),
             shown: AtomicU32::new(u32::MAX),
+            resident: AtomicU32::new(0),
             held: AtomicU32::new(0),
             card: AtomicU32::new(0),
             claimed: AtomicU32::new(0),
