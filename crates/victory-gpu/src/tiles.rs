@@ -159,7 +159,17 @@ static POOL: Mutex<Vec<Option<Heap>>> = Mutex::new(Vec::new());
 
 /// Existing backing can be reused without allocating another GPU heap.
 pub(crate) fn reusable_tiles() -> bool {
+    if !pressure_reuse() {
+        return false;
+    }
     POOL.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().any(|h| h.free_tiles() != 0)
+}
+
+/// The newly introduced pressure retry path remains available for A/B,
+/// but is opt-in until its rendering behavior has been verified on hardware.
+fn pressure_reuse() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_HYBRID_TILE_REUSE").is_some_and(|v| v == "1"))
 }
 
 /// `count` tiles of one heap, in as many runs as it takes, the lowest free
@@ -289,6 +299,26 @@ pub(crate) struct Tiled {
     claimed: AtomicU32,
 }
 
+/// First mip of the contiguous, backed low-resolution tail.
+fn resident_suffix(levels: u32, mut available: impl FnMut(u32) -> bool) -> Option<u32> {
+    let mut first = None;
+    for level in (0..levels).rev() {
+        if !available(level) { break; }
+        first = Some(level);
+    }
+    first
+}
+
+#[test]
+fn hybrid_resident_suffix_never_exposes_missing_mips() {
+    let first = |mask: u32| resident_suffix(5, |level| mask & (1 << level) != 0);
+    assert_eq!(first(0b11111), Some(0));
+    assert_eq!(first(0b11011), Some(3));
+    assert_eq!(first(0b10000), Some(4));
+    assert_eq!(first(0b01111), None);
+    assert_eq!(first(0), None);
+}
+
 impl Tiled {
     /// For `texture`, just made reserved with `levels` levels and one
     /// layer: how the card cuts it into tiles. `None` if the card will not
@@ -373,7 +403,7 @@ impl Tiled {
     /// the level would stay empty until the title writes the texture.
     pub(crate) fn uploaded(&self, texture: &ID3D12Resource, held: u32, room: bool) -> (bool, bool) {
         match host() {
-            Some(host) => self.uploaded_on(host.queue(), &host.device, texture, held, room, true),
+            Some(host) => self.uploaded_on(host.queue(), &host.device, texture, held, room, pressure_reuse()),
             None => (false, false),
         }
     }
@@ -399,7 +429,7 @@ impl Tiled {
         // waiting: a write of the card's into no memory is lost.
         let may = if room || reuse { named } else { card };
         let growth = if room { named } else { card };
-        let changed = self.give_locked(&mut given, queue, device, texture, named, may, growth);
+        let changed = self.give_locked(&mut given, queue, device, texture, named, may, growth, true);
         let missing = self.without_locked(&given, named) != 0;
         (changed, missing)
     }
@@ -437,6 +467,7 @@ impl Tiled {
             prev | levels | self.held.load(Ordering::Relaxed),
             levels,
             levels,
+            false,
         );
         // Only levels that actually received tiles (or already had them) saw
         // the card's write; a level that got no tiles saw its zeros and write
@@ -526,7 +557,7 @@ impl Tiled {
         may: u32,
     ) -> bool {
         let mut given = self.given.lock().unwrap_or_else(|e| e.into_inner());
-        self.give_locked(&mut given, queue, device, texture, named, may, may)
+        self.give_locked(&mut given, queue, device, texture, named, may, may, false)
     }
 
     fn give_locked(
@@ -538,6 +569,7 @@ impl Tiled {
         named: u32,
         may: u32,
         growth: u32,
+        title_upload: bool,
     ) -> bool {
         let has = |level: u32| level < 32 && named & (1 << level) != 0;
         let now = |level: u32| level < 32 && named & may & (1 << level) != 0;
@@ -551,6 +583,12 @@ impl Tiled {
         }
         if self.packed > 0 && !given.packed && (first_packed..self.levels).any(now) {
             wanted.push((first_packed, self.packed, None));
+        }
+        // A title upload holds the smallest mips first. Allocate those
+        // before expensive detailed levels so that pressure does not leave
+        // a hole in the low-resolution end of the sampled chain.
+        if title_upload && self.card.load(Ordering::Relaxed) == 0 {
+            wanted.reverse();
         }
         for (subresource, tiles, level) in wanted {
             let allow_growth = growth & self.with_level(subresource) != 0;
@@ -611,7 +649,13 @@ impl Tiled {
                 given.packed
             }
         };
-        let shown = (0..self.levels).find(|&level| has(level) && with_tiles(level)).unwrap_or(u32::MAX);
+        let shown = if title_upload && self.card.load(Ordering::Relaxed) == 0 {
+            // A shader view covers a chain, not just one mip. Do not expose
+            // a detailed level with an unbacked coarser level behind it.
+            resident_suffix(self.levels, |level| has(level) && with_tiles(level)).unwrap_or(u32::MAX)
+        } else {
+            (0..self.levels).find(|&level| has(level) && with_tiles(level)).unwrap_or(u32::MAX)
+        };
         self.shown.swap(shown, Ordering::Relaxed) != shown
     }
 
@@ -1439,7 +1483,7 @@ void look() {
         // Runtime recovery may reuse the backing of an existing heap even
         // when the normal room gate is closed; it must never grow the pool.
         let (other, retry) = rig.reserved(&desc);
-        assert!(reusable_tiles(), "the small test texture leaves free tiles");
+        assert!(POOL.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().any(|h| h.free_tiles() != 0), "the small test texture leaves free tiles");
         let heap_bytes = STATS[3].load(Ordering::Relaxed);
         let tail = from_level(u32::from(LEVELS) - 1);
         let (changed, waiting) = retry.uploaded_on(&rig.queue, &rig.device, &other, tail, false, true);
