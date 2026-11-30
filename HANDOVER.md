@@ -1,3 +1,14 @@
+# Cross-emulator correctness follow-up — 30 Nov 2026
+
+Primary acceptance standard now lives on main in ENGINE_ARCHITECTURE.md (c36e890). Changes below are independent Rust adaptations; no donor implementation copied. Reference review: DXVK dxvk_memory.cpp and developer memory budget guidance (https://github.com/doitsujin/dxvk/blob/master/src/dxvk/dxvk_memory.cpp); Xenia texture_cache.h and shared-memory invalidation (https://github.com/xenia-project/xenia/blob/master/src/xenia/gpu/texture_cache.h); shadPS4 release notes on stale CPU-dirty ExpandImage (https://github.com/shadps4-emu/shadPS4/releases); Streamline DLSS-G input contract (https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_G.md). Public source entry points reviewed; no comprehensive donor audit or license import.
+
+- Streamline present_begins previously overwrote the camera constants result with the tag result and enabled FG on successful tags alone. Now requires both successful results and non-video; named regression. This does not prove motion-vector correctness or screen latency.
+- Empty heap retention on <=12 GiB reported DXGI budget limited by one eighth remaining headroom, zero when correlated pressure is active; only existing empty/rested reclamation path, existing VRAM-guard opt-out. No live migration or new fence assumptions. Named regression.
+- Pending block-format seed source pinned under registry locks during lookup/registration and copy; allocation refusal restores pending seed if no newer registration exists. Source liveness protected for this path, not all aliases. Still requires GPU test and wider ownership audit (including host_written_like and lifetime between seed registration and use).
+- HYBRID_SAMPLE adds accepted/status/failed application present outcomes. Companion GUI parser labels application present-loop rate and reports accepted rate with coverage, distinguishes unavailable older samples. Display cadence remains unmeasured.
+
+No data/cache/save/SDK reset or settings change. Current work is not full architectural completion. Required: comprehensive range/version ownership including overlapping aliases and dirty invalidation; real fence/descriptor ordering verification; GPU readback and visual comparisons; matched baseline/candidate traces and 60–120 minute sessions; full effective settings and FG input validation. CI must pass at final head. Do not merge on stale green runs.
+
 # Runtime follow-up — 30 Nov 2026
 
 Prior PR #14 head ec12cda passed Windows release build but failed generated_frames_are_told due to stale FSR text assertion. Corrected assertion without changing honest unmeasured FPS label. Added process-local 256-lane single-flight for identical shader cache misses; cache hits remain lock-free, key format unchanged, failed/unwritable cache entries still translate. Collisions can serialize unrelated misses. New concurrent regression and existing damaged/unreplaceable cache regressions in CI.
