@@ -221,7 +221,7 @@ fn log() {
     let census = tally(committed_regions(), |at| at < HOST);
     let walked = started.elapsed();
     let mb = |b: u64| b >> 20;
-    let (free, _) = system_memory();
+    let (free, free_commit) = system_memory();
     let [shaders, shader_bytes, translated, translated_bytes, library, saved, trimmed] = crate::pipeline::kept();
     let copies = crate::shadow::live_copies();
     let staging = crate::texture::live_staging_bytes();
@@ -253,6 +253,10 @@ fn log() {
         .collect();
     tracing::info!(
         n = N.fetch_add(1, Relaxed) + 1,
+        working_set_mib = mb(working),
+        private_commit_mib = mb(private),
+        system_free_physical_mib = mb(free),
+        system_actual_commit_headroom_mib = mb(free_commit),
         "process memory: {} MB private by the system ({} MB in memory), {} MB committed found by address in {} regions \
          ({} ms): at console addresses (the title's own) {} MB private and {} MB mapped ({} sections made, {} MB \
          reserved), at host addresses {} MB private (the layer's heap, stacks, the driver) and {} MB mapped (without the \
