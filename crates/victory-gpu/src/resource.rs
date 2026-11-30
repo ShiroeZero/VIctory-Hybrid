@@ -2244,6 +2244,14 @@ fn first_upload_allowance_mb() -> u64 {
 /// the card as a whole shuts it off.
 /// `VICTORY_TEXTURE_FIRST_UPLOAD_MB` (default 128, 0..=512) sets it; 0 keeps
 /// the old strict line.
+/// Coarse recovery reuses already committed tile backing only. Respect an
+/// explicit texture byte cap and do not perform speculative recovery while
+/// the host commit gate is closed.
+#[cfg(windows)]
+pub(crate) fn coarse_recovery_allowed() -> bool {
+    texture_budget_limit().is_none() && crate::residency::admit_texture_pass(false)
+}
+
 #[cfg(windows)]
 pub(crate) fn room_for_first_upload(memory: Option<[u64; 4]>, reserve: u64) -> bool {
     let mb = first_upload_allowance_mb();

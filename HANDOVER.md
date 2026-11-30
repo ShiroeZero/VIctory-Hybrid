@@ -1,5 +1,11 @@
 # NVIDIA-based Hybrid candidate — 29 November 2026
 
+## Coarse residency progress — 30 November 2026 WIB
+- User screenshots after ac47770 show partial visual recovery but many neutral/white materials. Previous log summary reports 20,343 queued slots, 920 uploads left with missing tile backing, zero tile retry recordings, no shader/pipeline failures, and low free host RAM. These are session samples and not proof of the cause of every white surface.
+- Add default coarse-only tile reuse (VICTORY_HYBRID_COARSE_RECOVERY=0 disables), limited to a fully held final mip group, at most 16 tiles/1 MiB, no previously visible mip, no GPU-written levels. No new heap growth in this path. Keep broad pressure reuse opt-in. Existing explicit texture budget and commit admission remain respected.
+- Target both tabled staging retries and indexed waiting slots; only missing eligible coarse groups get pressure retries, other mip upgrades wait for normal room. Existing submission-time mapping and publication ordering unchanged. CPU eligibility regression added; actual GPU round-trip and gameplay remain pending.
+- Does not implement a complete new residency manager, safe bindless eviction, global adaptive texture budget, RAM overhaul or F2 correction. Do not disable eviction safety or raise VRAM ceilings to compensate. No manual cache/save/config changes.
+
 ## Rendering regression isolation — 30 November 2026 WIB
 - User reports all-white rendering after combined main 261d9ed (post-merge CI 46352398641 passed). No new log or screenshot supplied for this run, exact cause not established. Prior screenshots and log showed missing mip backing and neutral materials.
 - Make PR #7 pressure-only tile reuse opt-in (VICTORY_HYBRID_TILE_REUSE=1); ordinary room path remains. For title uploads without GPU-written levels prioritize low-resolution mips and advertise only contiguous resident tail; keep GPU-written path unchanged. Add named CPU regression for missing intermediate mips. GPU round-trip remains unverified. No shader cache deletion, no forced preload, no change to graphics or synchronization ordering. This isolates a suspected regression, not proof of recovery. If white rendering persists, compare upstream-only vs Hybrid and inspect fresh log; do not indiscriminately disable guards or evict bindless resources.

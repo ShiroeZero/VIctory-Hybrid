@@ -1176,7 +1176,7 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     if staging.on_demand {
         let since = staging.waiting.load(Relaxed);
         if since != 0 && crate::host::long_ago(since, 1000, 2) {
-            if crate::resource::room_lately() || crate::tiles::reusable_tiles() {
+            if crate::resource::room_lately() || crate::tiles::reusable_tiles() || copy.tiled.as_ref().is_some_and(|t| t.can_retry_coarse()) {
                 staging.waiting.store(0, Relaxed);
                 staging.dirty.store(true, Relaxed);
                 crate::tiles::STATS[10].fetch_add(1, Relaxed);
@@ -1300,7 +1300,7 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         // A texture picked by index has no staging buffer after this
         // upload: its slots are made due again by the texture pass.
         if waiting {
-            crate::descriptor::host::levels_waiting(staging.memory as u64);
+            crate::descriptor::host::levels_waiting(staging.memory as u64, on_demand.tiled().map_or(0, |t| t.coarse_waiting_tiles()));
         }
     });
 }
@@ -1427,7 +1427,7 @@ impl PreludeUpload {
                 // A texture picked by index has no staging buffer after this
                 // upload: its slots are made due again by the texture pass.
                 if waiting {
-                    crate::descriptor::host::levels_waiting(self.staging.memory as u64);
+                    crate::descriptor::host::levels_waiting(self.staging.memory as u64, on_demand.tiled().map_or(0, |t| t.coarse_waiting_tiles()));
                 }
             }
             None => self.staging.note_held(),
