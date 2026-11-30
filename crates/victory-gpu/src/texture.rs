@@ -775,8 +775,8 @@ pub(crate) fn let_go_idle() {
 pub(crate) fn let_go_staging(idle_ms: u64) -> (u64, u64) {
     use std::sync::atomic::Ordering::Relaxed;
     const IDLE_FRAMES: u64 = 4;
-    let mut map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(map) = map.as_mut() else {
+    let mut guard = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(map) = guard.as_mut() else {
         return (0, 0);
     };
     if map.is_empty() {
@@ -786,6 +786,9 @@ pub(crate) fn let_go_staging(idle_ms: u64) -> (u64, u64) {
     // is reset: one only the table holds is named by no list, recorded or
     // running.
     let (mut went, mut bytes) = (0u64, 0u64);
+    // Keep the retiring Arc alive until the map lock has been released.
+    // All existing ownership and age checks still apply.
+    let mut retired = Vec::new();
     map.retain(|_, s| {
         let keep = Arc::strong_count(s) > 1
             || !crate::host::long_ago(s.used.load(Relaxed), idle_ms, IDLE_FRAMES);
@@ -794,9 +797,12 @@ pub(crate) fn let_go_staging(idle_ms: u64) -> (u64, u64) {
             LET_GO[1].fetch_add(s.bytes, Relaxed);
             went += 1;
             bytes += s.bytes;
+            retired.push(Arc::clone(s));
         }
         keep
     });
+    drop(guard);
+    drop(retired);
     if went > 0 {
         crate::host::trail(|| format!("sweep: {went} staging buffers of textures let go ({} KiB), held by no list", bytes >> 10));
     }
