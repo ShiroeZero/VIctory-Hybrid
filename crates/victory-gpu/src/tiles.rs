@@ -642,7 +642,9 @@ impl Tiled {
             wanted.reverse();
         }
         for (subresource, tiles, level) in wanted {
-            let allow_growth = growth & self.with_level(subresource) != 0;
+            let allow_growth = growth & self.with_level(subresource) != 0
+                && (!title_upload || self.card.load(Ordering::Relaxed) != 0
+                    || crate::resource::hybrid_texture_growth_allowed(u64::from(HEAP_TILES) * TILE));
             let Some((heap, index, runs)) = take(device, tiles, allow_growth) else {
                 continue;
             };
