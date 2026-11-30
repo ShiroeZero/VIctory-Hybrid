@@ -3449,7 +3449,7 @@ fn slot_evict_text(counts: [u64; 8], state: [u64; 4]) -> Option<String> {
     ))
 }
 
-/// `VICTORY_SLOT_EVICT=1` (off by default): under pressure, idle host
+/// `VICTORY_SLOT_EVICT=1` (auto on adapters with at most 8 GiB budget): idle host
 /// copies of textures the title fills are let go although title slots a
 /// draw reads through a table show them. Two lines: eviction starts above
 /// `VICTORY_SLOT_EVICT_PERCENT` of the card's budget (85, 50 to 97) and
@@ -3462,7 +3462,16 @@ fn slot_evict_settings() -> Option<(u64, u64, u64)> {
     static S: std::sync::OnceLock<Option<(u64, u64, u64)>> = std::sync::OnceLock::new();
     *S.get_or_init(|| {
         let num = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok());
-        (std::env::var("VICTORY_SLOT_EVICT").is_ok_and(|v| v == "1")).then(|| {
+        // The default enables only the existing table-safe path on
+        // constrained adapters; indexed and unknown bindings remain blocked.
+        let small = crate::host::host().and_then(|h| h.video_memory())
+            .is_some_and(|[budget, ..]| budget != 0 && budget <= (8 << 30));
+        let enabled = match std::env::var("VICTORY_SLOT_EVICT").ok().as_deref() {
+            Some("1") => true,
+            Some(_) => false,
+            None => small,
+        };
+        enabled.then(|| {
             let high = num("VICTORY_SLOT_EVICT_PERCENT").unwrap_or(85).clamp(50, 97);
             let low = num("VICTORY_SLOT_EVICT_LOW_PERCENT").unwrap_or(high.saturating_sub(10)).clamp(40, high - 1);
             (high, low, num("VICTORY_SLOT_EVICT_MB").unwrap_or(256).clamp(16, 2048) << 20)
