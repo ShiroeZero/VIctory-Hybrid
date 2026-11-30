@@ -2,7 +2,7 @@ name: Engine validation
 on:
   push:
     branches: [main]
-    paths: ['Cargo.toml','Cargo.lock','crates/**','apps/**','scripts/**','.github/workflows/engine-ci.yml']
+    paths: ['Cargo.toml','Cargo.lock','crates/**','apps/**','scripts/**','tests/**','xtask/**','.cargo/**','rust-toolchain.toml','.github/workflows/**']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -53,3 +53,19 @@ jobs:
           $code = $LASTEXITCODE
           Write-Host $result
           if ($code -ne 0 -or $result -notmatch 'test result: ok\. [1-9][0-9]* passed') { throw 'Texture tests failed or missing' }
+
+  foundation:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Asset policy
+        run: cargo xtask policy
+      - name: Workspace lint (default features)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Workspace lint (all features)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Full workspace regression suite
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --locked --no-fail-fast
