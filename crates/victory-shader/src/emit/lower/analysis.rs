@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    MASK_ELSEWHERE, NEEDS, PAIR_MEETINGS, Why, has_memory_or_export_side_effect,
+    MASK_ELSEWHERE, NEEDS, Why, has_memory_or_export_side_effect,
     reads_mask_as_data,
 };
 use crate::gfx10::{Fields, NULL, Operand};
@@ -464,7 +464,8 @@ pub(super) fn lane_uniform(
     // per block: a memory write of the program may have run by its end (loops come round)
     let mut wrote = vec![false; p.blocks.len()];
     let order = crate::ir::reverse_postorder(&p.blocks);
-    while loads {
+    if loads {
+      loop {
         let mut more = false;
         for &b in &order {
             let w = p.blocks[b].preds.iter().any(|&q| wrote[q]) || p.blocks[b].insts.iter().any(writes);
@@ -476,6 +477,7 @@ pub(super) fn lane_uniform(
         if !more {
             break;
         }
+      }
     }
     for b in order {
         let block = &p.blocks[b];

@@ -2,16 +2,24 @@ name: Engine validation
 on:
   push:
     branches: [main]
-    paths: ['Cargo.toml','Cargo.lock','crates/**','apps/**','scripts/**','.github/workflows/engine-ci.yml']
+    paths: ['Cargo.toml','Cargo.lock','crates/**','apps/**','scripts/**','tests/**','xtask/**','.cargo/**','rust-toolchain.toml','.github/workflows/**']
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   validate:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Cache Rust dependencies and build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: engine-${{ github.job }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Verify launcher syntax and controller policy
         shell: pwsh
         run: |
@@ -33,18 +41,27 @@ jobs:
           Assert-Case ([ordered]@{ VICTORY_CONTROLS='' }) ([ordered]@{}) @{} $null $null
           Assert-Case ([ordered]@{}) ([ordered]@{ VICTORY_CONTROLS='dualsense' }) @{ VICTORY_CONTROLS='dualsense' } 'dualsense' 'gamepad'
           Assert-Case ([ordered]@{ VICTORY_PROMPTS='keyboard' }) ([ordered]@{}) @{ VICTORY_PROMPTS='keyboard' } 'gamepad' 'keyboard'
-      - name: Check source and release build
+      - name: Release build (includes compilation checks)
         shell: pwsh
         run: |
-          cargo check --release --locked -p victory
-          if ($LASTEXITCODE -ne 0) { throw 'Cargo check failed' }
           cargo build --release --locked -p victory
           if ($LASTEXITCODE -ne 0) { throw 'Cargo build failed' }
       - name: Named regressions (reject zero tests)
         shell: pwsh
         run: |
-          foreach ($filter in @('hybrid_upload_bucket_rounding','wide_each_scoped_visits_every_index_once_and_handles_nesting','pack_copy_tasks_splits_large_and_groups_small','heap_marks::tests','residency::tests','compilemem::tests','memguard::tests','hybrid_driver_oom_is_retryable_only_on_live_device','hybrid_memory_retry_delay_is_bounded','a_pipeline_whose_compile_was_put_off_for_memory_is_made_later','hybrid_texture_growth_obeys_real_budget','hybrid_texture_defer_is_taken_once','a_moved_texture_is_kept_only_with_the_same_ends','part_runs_cover_exactly_the_written_parts','page_epochs_checks_single_and_multi_page_ranges','push_dirty_runs_coalesces_adjacent_and_overlapping_ranges','parallel_copy_threshold_requires_multiple_tasks','remap_history_compacts_unpublished_bursts_without_evicting','refresh_remapped_advances_cursor_when_no_slots_match','copies_every_length_and_alignment','hybrid_resident_suffix_never_exposes_missing_mips','hybrid_coarse_recovery_requires_complete_tail','hybrid_resident_window_respects_holes_and_resource_clamp','hybrid_scratch_trim_only_under_pressure_after_small_read','generated_frames_are_told','csv_records_intervals_and_draw_deltas_without_replacing_a_capture','hybrid_concurrent_shader_cache_misses_translate_once','hybrid_fg_requires_successful_constants_and_tags','hybrid_seed_retry_is_generation_safe','hybrid_pending_seed_is_not_a_recorded_authority','hybrid_seed_retains_source_until_matching_retirement','irregular_windows_partition_exact_intervals_and_outcomes','hybrid_empty_blocks_follow_live_budget_not_nominal_capacity','hybrid_recycle_only_releases_rested_unheld_buffers','translations_come_back_from_the_cache','unreplaceable_cache_entry_still_yields_the_translation')) {
-            $result = cargo test --locked -p victory-gpu --lib $filter 2>&1 | Out-String
+          $filters = @('hybrid_upload_bucket_rounding','wide_each_scoped_visits_every_index_once_and_handles_nesting','pack_copy_tasks_splits_large_and_groups_small','heap_marks::tests','residency::tests','compilemem::tests','memguard::tests','hybrid_driver_oom_is_retryable_only_on_live_device','hybrid_memory_retry_delay_is_bounded','a_pipeline_whose_compile_was_put_off_for_memory_is_made_later','hybrid_texture_growth_obeys_real_budget','hybrid_texture_defer_is_taken_once','a_moved_texture_is_kept_only_with_the_same_ends','part_runs_cover_exactly_the_written_parts','page_epochs_checks_single_and_multi_page_ranges','push_dirty_runs_coalesces_adjacent_and_overlapping_ranges','parallel_copy_threshold_requires_multiple_tasks','remap_history_compacts_unpublished_bursts_without_evicting','refresh_remapped_advances_cursor_when_no_slots_match','copies_every_length_and_alignment','hybrid_resident_suffix_never_exposes_missing_mips','hybrid_coarse_recovery_requires_complete_tail','hybrid_resident_window_respects_holes_and_resource_clamp','hybrid_scratch_trim_only_under_pressure_after_small_read','generated_frames_are_told','csv_records_intervals_and_draw_deltas_without_replacing_a_capture','hybrid_concurrent_shader_cache_misses_translate_once','hybrid_fg_requires_successful_constants_and_tags','hybrid_seed_retry_is_generation_safe','hybrid_pending_seed_is_not_a_recorded_authority','hybrid_seed_retains_source_until_matching_retirement','irregular_windows_partition_exact_intervals_and_outcomes','hybrid_empty_blocks_follow_live_budget_not_nominal_capacity','hybrid_recycle_only_releases_rested_unheld_buffers','translations_come_back_from_the_cache','unreplaceable_cache_entry_still_yields_the_translation')
+          # Compile and enumerate once, then run each matched test in its own
+          # process to preserve isolation of process-global GPU test state.
+          $build = cargo test --locked -p victory-gpu --lib --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { throw 'Regression test compilation failed' }
+          $executables = @($build | ForEach-Object {
+            $entry = $_ | ConvertFrom-Json
+            if ($entry.reason -eq 'compiler-artifact' -and $entry.profile.test -and $entry.target.name -eq 'victory_gpu' -and $entry.executable) { $entry.executable }
+          } | Select-Object -Unique)
+          if ($executables.Count -ne 1) { throw 'Expected exactly one victory_gpu test executable' }
+          $exe = $executables[0]
+          foreach ($filter in $filters) {
+            $result = & $exe $filter 2>&1 | Out-String
             $code = $LASTEXITCODE
             Write-Host $result
             if ($code -ne 0 -or $result -notmatch 'test result: ok\. [1-9][0-9]* passed') { throw "Failed or missing test: $filter" }
@@ -53,3 +70,25 @@ jobs:
           $code = $LASTEXITCODE
           Write-Host $result
           if ($code -ne 0 -or $result -notmatch 'test result: ok\. [1-9][0-9]* passed') { throw 'Texture tests failed or missing' }
+
+  foundation:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Rust dependencies and build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: engine-${{ matrix.mode || github.job }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Asset policy
+        run: cargo xtask policy
+      - name: Workspace lint (default features)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Workspace lint (all features)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Full workspace regression suite
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --locked --no-fail-fast
