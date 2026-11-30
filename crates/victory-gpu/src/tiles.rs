@@ -815,6 +815,7 @@ impl Drop for Tiled {
 /// it started before it, shows as many levels fewer (clamped to the
 /// remaining levels). `ResourceMinLODClamp` is measured from mip 0 of the
 /// resource, so moving the start of the view preserves that field.
+#[cfg(test)]
 pub(crate) fn show_from(desc: &mut D3D12_SHADER_RESOURCE_VIEW_DESC, first: u32, levels: u32) {
     if first >= levels {
         return;

@@ -660,8 +660,7 @@ mod tests {
                     cmds,
                     (&base, view(&base.GetDesc()).expect("sampled display plane"), Placement::WHOLE),
                     Some((&overlay, format, Placement::WHOLE)),
-                    &output,
-                    (3, 1),
+                    (&output, (3, 1)),
                 )
                 .unwrap();
             crate::barstat::rb(cmds, &[crate::host::transition(
@@ -746,7 +745,7 @@ mod tests {
                     cmds.ClearRenderTargetView(rtv, color, Some(&[rect]));
                 }
                 cmds.ResourceBarrier(&[crate::host::transition(&base, target, read)]);
-                composer.record(host, 0, cmds, (&base, format, placement), None, &output, (2, 1)).unwrap();
+                composer.record(host, 0, cmds, (&base, format, placement), None, (&output, (2, 1))).unwrap();
                 cmds.ResourceBarrier(&[crate::host::transition(&output, target, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
                 let (buffer, footprint) = crate::capture::read_back(&host.device, cmds, &output).unwrap();
                 list.close();

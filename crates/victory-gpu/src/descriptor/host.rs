@@ -2428,7 +2428,7 @@ impl<'a> QueueFlusher<'a> {
         self.host.mirror_batched(index, handle, for_draw, &mut self.batch)
     }
 
-    /// [`HostHeap::mirror_for_pass`], batched as [`QueueFlusher::mirror`].
+    /// Mirror a buffer-pass view, batched as [`QueueFlusher::mirror`].
     pub(crate) fn mirror_for_pass(&mut self, index: u32, handle: u64) -> Option<View> {
         if !crate::asked_for!("VICTORY_HEAP_LOOK_QUIET") {
             return self.mirror(index, handle, true);
@@ -4623,21 +4623,6 @@ impl HostHeap {
         } else {
             self.buffers.all(|slot| slot % parts == part)
         }
-    }
-
-    /// [`HostHeap::mirror`] for a draw, asked by the heap's buffer-view
-    /// pass. With `VICTORY_HEAP_LOOK_QUIET=1` what it finds does not put the
-    /// slot back in the written set, which would have the next pass look at
-    /// it again for nothing (a title write leaves a buffer slot for later,
-    /// and the pass's own look makes it).
-    pub(crate) fn mirror_for_pass(&self, index: u32, handle: u64) -> Option<View> {
-        if !crate::asked_for!("VICTORY_HEAP_LOOK_QUIET") {
-            return self.mirror(index, handle, true);
-        }
-        FOR_PASS.set(true);
-        let view = self.mirror(index, handle, true);
-        FOR_PASS.set(false);
-        view
     }
 
     /// The title slots whose buffer view was written, or went, since the
@@ -10775,6 +10760,6 @@ mod view_limit_tests {
 }
 
 thread_local! {
-    /// Whether this thread is in [`HostHeap::mirror_for_pass`].
+    /// Whether this thread is in [`QueueFlusher::mirror_for_pass`].
     static FOR_PASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

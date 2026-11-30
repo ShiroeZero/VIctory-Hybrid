@@ -305,7 +305,7 @@ struct Taken(std::sync::MutexGuard<'static, Option<Memory>>, std::time::Instant)
 
 fn take() -> Taken {
     let asked = std::time::Instant::now();
-    let guard = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = lock_memory();
     WAITED.fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
     Taken(guard, std::time::Instant::now())
 }

@@ -1331,11 +1331,12 @@ impl Queue {
         Some(prev == NOT_QUEUED)
     }
 
+    #[cfg(test)]
     fn pop(&mut self, screens_only: bool, slow_limit: usize) -> Option<Arc<Pending>> {
         self.pop_in(screens_only, false, slow_limit)
     }
 
-    /// As [`Queue::pop`]; `asked_only`: of what draws are waiting on alone
+    /// Pop the next eligible pipeline; `asked_only`: of what draws are waiting on alone
     /// ([`asked_workers`]), never the early or slow lists.
     fn pop_in(&mut self, screens_only: bool, asked_only: bool, slow_limit: usize) -> Option<Arc<Pending>> {
         // Requested work can keep stale early entries behind an unclaimed one.

@@ -1002,12 +1002,6 @@ mod tests {
             "VICTORY_SHADER_SOURCE_HASH",
             "VICTORY_SHADER_SWITCHES",
             "VICTORY_REQUIRE_HW_GPU",
-            // The differential fuzzer's (oracle_tests.rs): how many programs, from
-            // which seed, which shapes it leaves out, where it writes its cases.
-            "VICTORY_ORACLE_RUNS",
-            "VICTORY_ORACLE_SEED",
-            "VICTORY_ORACLE_AVOID",
-            "VICTORY_ORACLE_OUT",
         ];
         let read: Vec<&str> = victory_shader::emit::SWITCHES.split(',').filter(|s| !s.is_empty()).collect();
         assert!(read.contains(&"VICTORY_WAVE_WIDE"), "the translator's switches are listed: {read:?}");
@@ -1018,9 +1012,9 @@ mod tests {
             .collect();
         assert!(unkeyed.is_empty(), "switches the translator reads that the shader cache's key leaves out: {unkeyed:?}");
         // And no name above is one the translator no longer reads.
-        for name in KEYED.iter().chain(ELSEWHERE).chain(NOT_TRANSLATION) {
-            assert!(read.contains(name), "{name} is not read by the translator any more");
-        }
+        let stale: Vec<&str> = KEYED.iter().chain(ELSEWHERE).chain(NOT_TRANSLATION)
+            .copied().filter(|name| !read.contains(name)).collect();
+        assert!(stale.is_empty(), "switches no longer read by the translator: {stale:?}");
     }
 
     /// The key of a run with `vars` set (and the other names of `clear`

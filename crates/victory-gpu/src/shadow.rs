@@ -2796,26 +2796,6 @@ pub(crate) fn wide_each(n: usize, work: impl Fn(usize) + Send + Sync + 'static) 
     wide(jobs);
 }
 
-/// `VICTORY_WIDE_CHUNK=<n>` (1, the default: as before): a submission's
-/// refreshes of copies go to the kept threads `n` at a time, and a thread is
-/// woken for every `n` of them ([`wide_each_from`]).
-///
-/// Why: 9,584 refreshes a frame in 38 flushes, 8,438 of them known to copy
-/// nothing and 9,086 of them told so on the threads (session 2026-11-28
-/// 00:45): each took its number from one counter all the threads share, and
-/// a flush of a few small ones woke as many threads as it had pieces.
-pub(crate) fn wide_chunk() -> usize {
-    static CHUNK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *CHUNK.get_or_init(|| {
-        let chunk =
-            std::env::var("VICTORY_WIDE_CHUNK").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1usize).clamp(1, 256);
-        if chunk > 1 {
-            tracing::info!(chunk, "refreshes of copies go to the kept threads several at a time (VICTORY_WIDE_CHUNK)");
-        }
-        chunk
-    })
-}
-
 /// [`wide_each`] for many small pieces behind a few long ones: the numbers
 /// under `single` go one at a time (the long pieces: each may be a thread's
 /// whole share), the others `chunk` at a time, and no more threads take part
@@ -6333,45 +6313,14 @@ impl Shadow {
             return Err(false);
         }
         let (first, last, base) = (from / PAGE, to.div_ceil(PAGE), start / PAGE);
-        // The notes as the lock-free readers take them ([`Shadow::nothing_new_with`]).
+        // The notes as the lock-free readers take them.
         let Some(taken) = first.checked_sub(base).and_then(|at| self.copied.get(at..last - base)) else {
             return Err(false);
         };
         Ok((from, to, taken.iter().map(|at| at.load(Ordering::Acquire)).collect(), self.ranged_lockfree(from, to)))
     }
 
-    /// Lock-free [`Shadow::nothing_new`] using a pre-snapshotted `ahead` list
-    /// from [`crate::watch::ahead_snapshot_into`]. Acquires zero locks on the
-    /// common (no pending shader writes) path.
-    pub(crate) fn nothing_new_with(&self, ahead: &[(usize, usize)], address: usize, len: usize) -> bool {
-        if self.place.is_some() {
-            return true;
-        }
-        let (start, end) = (self.start as usize, (self.start + self.len) as usize);
-        let (from, to) = (address.max(start), (address + len).min(end));
-        if from >= to {
-            return true;
-        }
-        if !matches!(self.watched.load(Ordering::Relaxed), 1 | GUARDED) {
-            return false;
-        }
-        // Around ranges shaders are writing the refresh asks gap by gap.
-        if self.has_pending.load(Ordering::Acquire)
-            && self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(a, e)| a < to && e > from)
-        {
-            return false;
-        }
-        let same = crate::watch::nothing_new_with(ahead, from, to, start / PAGE, &self.copied, self.ranged_lockfree(from, to));
-        #[cfg(feature = "diagnostics")]
-        if same {
-            use crate::copystat::{C, add};
-            add(C::Checked, (to - from) as u64);
-            add(C::Unchanged, (to - from) as u64);
-        }
-        same
-    }
-
-    /// Lock-free SeqLock read of `ranged` for [`Shadow::nothing_new_with`].
+    /// Lock-free SeqLock read of `ranged` for the refresh checks.
     fn ranged_lockfree(&self, from: usize, to: usize) -> u64 {
         loop {
             let s1 = self.ranged_seq.load(Ordering::Acquire);
