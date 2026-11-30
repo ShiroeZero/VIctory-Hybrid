@@ -773,6 +773,9 @@ fn sweep() {
     #[cfg(feature = "diagnostics")]
     crate::book::check();
     crate::residency::refresh();
+    let video = host().and_then(|h| h.video_memory());
+    crate::residency::update_gpu_pressure(video);
+    recycle::sweep(now, crate::residency::integrated_prefetch_pressure());
     if crate::residency::pressured() {
         if idle_reclaim() {
             crate::list::trim_idle(now);
@@ -783,7 +786,6 @@ fn sweep() {
         send::trim();
     }
     uav_pool::sweep_uav_spare();
-    let video = host().and_then(|h| h.video_memory());
     crate::pool::room(video);
     memory_now(video);
     crate::pipeline::trim_library();
