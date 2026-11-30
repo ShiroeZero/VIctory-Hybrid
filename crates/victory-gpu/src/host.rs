@@ -13959,6 +13959,37 @@ impl Meter {
         let fps = frames / elapsed.as_secs_f64();
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         METER_FPS_TENTHS.store((fps * 10.0).round() as u32, Ordering::Relaxed);
+        // Measured base presents and recent successful SDK evaluation, not
+        // settings-file guesses. Emit once per meter interval for log analysis.
+        let console = match crate::console::current() {
+            crate::console::Console::SeriesS => "series-s",
+            crate::console::Console::SeriesX => "series-x",
+        };
+        let (mode, scene, output, _) = crate::streamline::upscaled_lately()
+            .unwrap_or(("unobserved", [0, 0], [0, 0], None));
+        let (fg, last) = match crate::streamline::framegen_reading() {
+            crate::streamline::FramegenReading::Off => ("off", -1i64),
+            crate::streamline::FramegenReading::Dlss(None) => ("awaiting", -1),
+            crate::streamline::FramegenReading::Dlss(Some(n)) => ("dlss", i64::from(n)),
+            crate::streamline::FramegenReading::Fsr => ("fsr", -1),
+        };
+        let requested_console = std::env::var("VICTORY_MENU_CONSOLE").unwrap_or_else(|_| "default".into());
+        let requested_dlss = std::env::var("VICTORY_MENU_DLSS").unwrap_or_else(|_| "default".into());
+        // Only known menu tokens can enter the machine-readable line.
+        let requested_console = match requested_console.as_str() {
+            "series-s" => "series-s", "series-x" => "series-x", _ => "default-or-custom"
+        };
+        let requested_dlss = match requested_dlss.as_str() {
+            "quality" => "quality", "balanced" => "balanced", "performance" => "performance",
+            "ultraperformance" => "ultraperformance", "dlaa" => "dlaa", "off" => "off",
+            _ => "default-or-custom"
+        };
+        let world = u8::from(crate::world_since().is_some());
+        tracing::info!(
+            "HYBRID_SAMPLE v=1 world={world} frames={} elapsed_ms={} base_fps={fps:.3} requested_console={requested_console} console={console} requested_dlss={requested_dlss} dlss={mode} scene={}x{} output={}x{} fg={fg} fg_last={last} gpu_pressure={}",
+            self.frames, elapsed.as_millis(), scene[0], scene[1], output[0], output[1],
+            u8::from(crate::residency::integrated_gpu_pressure())
+        );
         let draws = (drawn - self.drawn) as f64 / frames;
         (self.since, self.frames, self.drawn) = (std::time::Instant::now(), 0, drawn);
         // Of a frame, ms preparing submissions and ms waiting for the GPU.
@@ -15578,6 +15609,7 @@ impl Host {
             static BY_ROOM: OnceLock<bool> = OnceLock::new();
             let by_room = *BY_ROOM.get_or_init(|| std::env::var_os("VICTORY_SWEEP_PRESS_BY_ROOM").is_none_or(|v| v != "0"));
             let memory = self.video_memory();
+            crate::residency::update_gpu_pressure(memory);
             let card = if by_room {
                 !crate::resource::room(memory)
             } else {
