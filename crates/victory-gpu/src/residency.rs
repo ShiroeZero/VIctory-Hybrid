@@ -71,29 +71,35 @@ fn commit_growth(status: &MEMORYSTATUSEX) -> u64 {
         return 0;
     }
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    static GROWTH: AtomicU64 = AtomicU64::new(0);
+    // Cache a ceiling, not remaining growth: the OS may expand the pagefile
+    // between disk-space samples. Recompute remaining growth from live size.
+    static PAGEFILE_CEILING: AtomicU64 = AtomicU64::new(0);
+    let size_now = status.ullTotalPageFile.saturating_sub(status.ullTotalPhys);
     let now = crate::host::coarse_ms();
     let next = NEXT.load(Ordering::Relaxed);
     if now >= next && NEXT.compare_exchange(next, now.saturating_add(5000), Ordering::Relaxed, Ordering::Relaxed).is_ok() {
         // The pagefiles' size now: the commit limit less the RAM (near enough).
-        let size_now = status.ullTotalPageFile.saturating_sub(status.ullTotalPhys);
         let mut most = 0u64;
         let mut room = 0u64;
         let mut roots: Vec<&str> = Vec::new();
         for file in files {
             let Some((total, free)) = volume_space(&file.root) else { continue };
-            most += match file.max_mb {
-                Some(mb) => mb * MIB,
-                None => (3 * status.ullTotalPhys).max(4 * GIB).min(total / 8),
-            };
+            most = most.saturating_add(match file.max_mb {
+                Some(mb) => mb.saturating_mul(MIB),
+                None => status.ullTotalPhys.saturating_mul(3).max(4 * GIB).min(total / 8),
+            });
             if !roots.contains(&file.root.as_str()) {
                 roots.push(&file.root);
-                room += free.saturating_sub(8 * GIB);
+                room = room.saturating_add(free.saturating_sub(8 * GIB));
             }
         }
-        GROWTH.store(most.saturating_sub(size_now).min(room), Ordering::Relaxed);
+        PAGEFILE_CEILING.store(most.min(size_now.saturating_add(room)), Ordering::Relaxed);
     }
-    GROWTH.load(Ordering::Relaxed)
+    remaining_pagefile_growth(PAGEFILE_CEILING.load(Ordering::Relaxed), size_now)
+}
+
+fn remaining_pagefile_growth(ceiling: u64, current_size: u64) -> u64 {
+    ceiling.saturating_sub(current_size)
 }
 
 /// A pagefile of the system's: its volume (`C:\`) and its largest size in MB
@@ -308,6 +314,7 @@ fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
 pub(crate) fn refresh() {
     let Some(status) = memory_status() else { return };
     let (physical, commit) = (status.ullAvailPhys, available_commit(&status));
+    let actual_commit = status.ullAvailPageFile;
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
     let was = pressured();
     let pressure = next_pressure(was, physical, commit);
@@ -319,6 +326,8 @@ pub(crate) fn refresh() {
                 frame = crate::frame::current(),
                 physical_free_mib = physical >> 20,
                 available_commit_mib = commit >> 20,
+                actual_commit_mib = actual_commit >> 20,
+                projected_pagefile_growth_mib = commit.saturating_sub(actual_commit) >> 20,
                 buffer_mirror_span_mib = crate::shadow::live_span_bytes() >> 20,
                 texture_staging_mib = crate::texture::live_staging_bytes() >> 20,
                 spare_scratch_mib = crate::host::ALIVE[4].load(Ordering::Relaxed) >> 20,
@@ -408,6 +417,20 @@ pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pagefile_growth_is_not_counted_twice_after_the_os_expands_it() {
+        let ceiling = 24 * GIB;
+        assert_eq!(remaining_pagefile_growth(ceiling, 8 * GIB), 16 * GIB);
+        assert_eq!(remaining_pagefile_growth(ceiling, 12 * GIB), 12 * GIB);
+        assert_eq!(remaining_pagefile_growth(ceiling, 24 * GIB), 0);
+        assert_eq!(remaining_pagefile_growth(ceiling, 32 * GIB), 0);
+        assert_eq!(remaining_pagefile_growth(0, 8 * GIB), 0);
+        // The OS added 4 GiB to its current limit: projected total headroom
+        // must not also increase by another 4 GiB on an unchanged ceiling.
+        assert_eq!(2 * GIB + remaining_pagefile_growth(ceiling, 8 * GIB),
+                   6 * GIB + remaining_pagefile_growth(ceiling, 12 * GIB));
+    }
 
     #[test]
     fn pagefile_entries_say_their_volume_and_largest_size() {
