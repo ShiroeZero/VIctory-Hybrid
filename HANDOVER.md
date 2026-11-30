@@ -1,3 +1,9 @@
+# Runtime follow-up — 30 Nov 2026
+
+Prior PR #14 head ec12cda passed Windows release build but failed generated_frames_are_told due to stale FSR text assertion. Corrected assertion without changing honest unmeasured FPS label. Added process-local 256-lane single-flight for identical shader cache misses; cache hits remain lock-free, key format unchanged, failed/unwritable cache entries still translate. Collisions can serialize unrelated misses. New concurrent regression and existing damaged/unreplaceable cache regressions in CI.
+
+Optional buffer recycler now has periodic idle sweep on normal submission sweep, drops only unheld/rested resources and releases references outside pool lock; does not retain extra buffers under pressure. Texture staging idle eviction likewise releases retired Arcs after map lock; ownership/age checks unchanged. GPU pressure sampling on regular sweep too. Existing recycler opt-in and all GPU fence policies preserved. Actual performance, GPU correctness, full memory architecture and all graphics validation remain unverified. VIC-GUI PR #3 candidate CI 46403028485 passed build and legacy source; release job correctly skipped on PR. Engine CI must pass for final head before merging. No preload, save, cache or SDK changes.
+
 # Integrated runtime candidate — 30 Nov 2026
 
 Base 066967a (PR #13). A correlated GPU/host pressure state with hysteresis now limits speculative catch-up and feeds the existing adaptive compile gate. It uses the existing sweep's DXGI sample and separate physical RAM threshold; no required-bake changes, no new eviction, no hard VRAM cap change. Opt out with VICTORY_HYBRID_INTEGRATED_PRESSURE=0. The state is sampled on the normal sweep path; custom very-short sweep settings can bypass this sampling. Test covers unknown samples and thresholds.
