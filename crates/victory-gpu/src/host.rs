@@ -14451,11 +14451,17 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        // With frame generation showing more frames than are rendered, both rates.
-        let text = match crate::streamline::shown_per_frame() {
-            1 => format!(" | VIctory-NVIDIA {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame"),
-            per => format!(" | VIctory-NVIDIA {fps:.0} fps (frame gen {:.0} fps) {ms:.1} ms/frame {draws:.0} draws/frame", fps * f64::from(per)),
+        // The base rate is measured across this interval; a last-present
+        // multiplier is not an interval-wide measurement of displayed FPS.
+        // Keep the SDK-reported count separate, and never invent an FSR count.
+        use crate::streamline::FramegenReading;
+        let fg = match crate::streamline::framegen_reading() {
+            FramegenReading::Off => String::new(),
+            FramegenReading::Dlss(None) => " | DLSS FG awaiting sample".to_owned(),
+            FramegenReading::Dlss(Some(per)) => format!(" | DLSS FG: last present {per} frames"),
+            FramegenReading::Fsr => " | FSR FG: displayed FPS unmeasured".to_owned(),
         };
+        let text = format!(" | VIctory-Hybrid {fps:.0} base fps {ms:.1} ms/frame {draws:.0} draws/frame{fg}");
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,

@@ -1077,11 +1077,31 @@ pub fn d3d12_core_path() -> Option<PathBuf> {
 /// `Err`: Windows' error code.
 pub fn load_mod(what: &str, path: &Path) -> Result<(), u32> {
     use windows_sys::Win32::Foundation::GetLastError;
-    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
-    let name = wide(path);
-    // SAFETY: a NUL-terminated path; the module stays loaded for the life of the process.
+    use windows_sys::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    // The mod itself is explicitly selected by the caller. Resolve it to an
+    // absolute file path and restrict dependency lookup, as for Streamline.
+    // This is not a signature or trust check for third-party mods.
+    let absolute = match path.canonicalize() {
+        Ok(absolute) if absolute.is_file() => absolute,
+        Ok(_) => {
+            tracing::warn!(dll = %path.display(), "{what}: not a DLL file");
+            return Err(87); // ERROR_INVALID_PARAMETER
+        }
+        Err(error) => {
+            tracing::warn!(dll = %path.display(), %error, "{what}: cannot resolve DLL");
+            return Err(error.raw_os_error().unwrap_or(87) as u32);
+        }
+    };
+    let name = wide(&absolute);
+    // SAFETY: a NUL-terminated absolute path; the module stays loaded for the
+    // life of the process. Dependencies use its own directory and System32.
     let (module, code) = unsafe {
-        let module = LoadLibraryW(name.as_ptr());
+        let module = LoadLibraryExW(
+            name.as_ptr(), std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
         (module, if module.is_null() { GetLastError() } else { 0 })
     };
     if module.is_null() {

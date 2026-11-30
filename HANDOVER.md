@@ -1,3 +1,17 @@
+# Audit hardening candidate — 30 November 2026 WIB
+
+Base main c1cdeaf7edc7d8671efdbe037e1bfc2078792925 (PR #12, combined rendering overhaul). Retain its contiguous initialized SRV window, conservative table-safe eviction, tiled heap guard and pressure-aware scratch release. No new broad bindless eviction, no raised memory caps, no forced preload, no F2 changes, no cache/save/SDK modifications.
+
+Changes in this branch:
+- Cache the projected pagefile ceiling rather than remaining growth; subtract the current live pagefile size on each query to avoid counting recent OS expansion twice. Saturating arithmetic protects malformed/extreme registry sizes. This is still a disk-space estimate, not guaranteed commit. Regression test covers expansion, exceeding ceiling, and missing ceiling; existing CI residency::tests filter covers it.
+- Report actual system commit headroom separately from projected pagefile growth, and structured process working-set/private-commit fields. Never add GPU local/shared bytes to private commit as if mutually exclusive. Existing 5s census cadence retained.
+- Explicit mod DLL loading uses a canonical file path and restricted dependency search (own directory + System32), matching the existing Streamline loader. This is not an Authenticode trust guarantee for third-party mods; dependency compatibility needs Windows smoke testing.
+- Window caption labels measured base FPS and latest SDK-reported DLSS FG frames per present, not their product as displayed FPS. FSR displayed FPS is explicitly unmeasured. Actual displayed cadence/latency requires PresentMon or equivalent capture. No rendering, FG settings or pipeline behavior changed by caption.
+
+Acceptance gates: Windows release build and named regression tests; matched cold/warm-cache capture with FG off and then on, same route/settings/build/hardware, record native FPS, displayed FPS separately, frame-time distribution, texture defects and local/shared GPU budgets plus actual working set/private commit; 60–120 minute exploration with pressure recovery. Validate requested vs effective graphics settings via actual runtime logs/readback before claiming GUI settings work. Check explicit mod loading without cwd DLL dependencies, audit launcher elevation/firewall and artifact integrity separately. CI cannot prove real GPU gameplay; do not merge if checks fail. No performance improvement is claimed until matched captures.
+
+Remaining work: actual GPU render/texture correctness and memory reclamation proof, synchronization/refresh hotspot profiling, validated config handshake with VIC-GUI, full loader/launcher audit and reproducible benchmark tooling. No claim of complete overhaul from this branch.
+
 # NVIDIA-based Hybrid candidate — 29 November 2026
 
 ## Coarse residency progress — 30 November 2026 WIB
