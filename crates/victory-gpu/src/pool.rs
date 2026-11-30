@@ -47,12 +47,13 @@ static BUFFER_SPARES: AtomicUsize = AtomicUsize::new(SPARE);
 /// [`SPARE_KEPT`] below 85 % ([`crate::host::keep_freed`]), else [`SPARE`].
 /// Asked once a second.
 pub(crate) fn room(memory: Option<[u64; 4]>) {
-    let pressure = crate::residency::pressured();
+    let pressure = crate::residency::integrated_prefetch_pressure();
     let host_low = crate::residency::host_room_low();
     let limit = if host_low { SPARE } else { spares(memory, crate::host::keep_freed() && !pressure) };
     let texture_limit = if crate::resource::hybrid_vram_guard_on() && memory.is_some_and(|[budget, used, ..]| budget != 0 && budget <= (12 << 30) && used >= budget) {
         0 // release only empty, rested blocks; the pool's lifetime rules still apply
     } else { texture_spares(memory, limit, spare_scale().then(ahead)) };
+    let texture_limit = hybrid_empty_block_limit(memory, texture_limit, pressure);
     SPARES.store(texture_limit, Ordering::Relaxed);
     let critical = crate::residency::critical_commit();
     let (staging_limit, buffers_limit) = host_spares(limit, pressure, host_low, critical);
@@ -80,6 +81,32 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
             stats();
         }
     }
+}
+
+// Limit only idle, empty blocks; never migrate live GPU allocations or
+// change the fence/rest checks in Pool::reclaim. On constrained discrete
+// cards the old 64-block policy could hold 4 GiB of empty heaps.
+fn hybrid_empty_block_limit(memory: Option<[u64; 4]>, limit: usize, pressure: bool) -> usize {
+    match memory {
+        Some([budget, used, ..]) if budget != 0 && budget <= (12 << 30) => {
+            let remaining = budget.saturating_sub(used);
+            let headroom_cap = (remaining / 8 / BLOCK) as usize;
+            limit.min(if pressure { 0 } else { headroom_cap })
+        }
+        _ if pressure => limit.min(SPARE),
+        _ => limit,
+    }
+}
+
+#[test]
+fn hybrid_empty_blocks_follow_live_budget_not_nominal_capacity() {
+    let gib = 1u64 << 30;
+    assert_eq!(hybrid_empty_block_limit(Some([8*gib, 8*gib, 0, 0]), 64, false), 0);
+    assert_eq!(hybrid_empty_block_limit(Some([8*gib, 6*gib, 0, 0]), 64, false), 4);
+    assert_eq!(hybrid_empty_block_limit(Some([8*gib, 6*gib, 0, 0]), 2, false), 2);
+    assert_eq!(hybrid_empty_block_limit(Some([8*gib, 6*gib, 0, 0]), 64, true), 0);
+    assert_eq!(hybrid_empty_block_limit(Some([16*gib, 6*gib, 0, 0]), 64, false), 64);
+    assert_eq!(hybrid_empty_block_limit(None, 64, false), 64);
 }
 
 /// Caps empty texture blocks by the DXGI budget only with VICTORY_SPARE_SCALE=1.
