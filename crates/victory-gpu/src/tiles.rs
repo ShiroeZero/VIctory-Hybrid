@@ -159,10 +159,16 @@ static POOL: Mutex<Vec<Option<Heap>>> = Mutex::new(Vec::new());
 
 /// Existing backing can be reused without allocating another GPU heap.
 pub(crate) fn reusable_tiles() -> bool {
-    if !pressure_reuse() && !coarse_recovery() {
+    if !pressure_reuse() {
         return false;
     }
     POOL.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().any(|h| h.free_tiles() != 0)
+}
+
+/// Whether coarse-only recovery has existing backing to try.
+pub(crate) fn coarse_tiles_available() -> bool {
+    coarse_recovery() && crate::resource::coarse_recovery_allowed()
+        && POOL.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().any(|h| h.free_tiles() != 0)
 }
 
 /// The newly introduced pressure retry path remains available for A/B,
@@ -700,6 +706,23 @@ impl Tiled {
             (0..self.levels).find(|&level| has(level) && with_tiles(level)).unwrap_or(u32::MAX)
         };
         self.shown.swap(shown, Ordering::Relaxed) != shown
+    }
+
+    /// Size of the missing coarse group, if it is eligible for recovery.
+    pub(crate) fn coarse_waiting_tiles(&self) -> u32 {
+        if self.levels == 0 { return 0; }
+        let last = self.levels - 1;
+        let group = self.with_level(last);
+        let tiles = self.standard.get(last as usize).copied().unwrap_or(self.packed);
+        if coarse_candidate(self.held.load(Ordering::Relaxed), group, tiles, self.first_shown().is_some(), self.card.load(Ordering::Relaxed)) {
+            tiles
+        } else { 0 }
+    }
+
+    pub(crate) fn can_retry_coarse(&self) -> bool {
+        let tiles = self.coarse_waiting_tiles();
+        tiles != 0 && coarse_recovery() && crate::resource::coarse_recovery_allowed()
+            && POOL.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().any(|h| h.free_tiles() >= tiles)
     }
 
     /// The first level a view of the texture may show; `None` while no
